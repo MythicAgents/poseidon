@@ -1,0 +1,5 @@
+# VERSION RUST_TRIPLE ASSET SHA256
+v0.7.4 x86_64-unknown-linux-gnu libbeaconcrypt-gobinds-ubuntu-24.04.a 3ceb3c268f49a15ad4bb638166ab55689dc9edd70f47db226d906c3a3ca74e02
+v0.7.4 aarch64-unknown-linux-gnu libbeaconcrypt-gobinds-ubuntu-24.04-arm.a bf355714a5caee58be4af0af755b7fbfc33b88ca39b5032ced05ea3a2a2f777e
+v0.7.4 x86_64-apple-darwin libbeaconcrypt-gobinds-macos-15-intel.a de8b7b2b5f4b8bf3a1e5bb080cd602fdf7bce6642cf8616a4afdf5dd8e0f2788
+v0.7.4 aarch64-apple-darwin libbeaconcrypt-gobinds-macos-latest.a c00c72a8f560804a62c0f42e6195b8be1da11d969928ee7000d6e81a1359620f

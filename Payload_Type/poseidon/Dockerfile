@@ -31,6 +31,17 @@ COPY [".", "."]
 
 RUN make build
 
+# Bake the pinned, Beaconcrypt native archives and WASM bundle
+# so payload builds never download them. Keep them outside /Mythic, which
+# installed containers mount over.
+ENV POSEIDON_BEACONCRYPT_NATIVE_TARGET=/opt/poseidon/beaconcrypt-native-target \
+    POSEIDON_BEACONCRYPT_WASM_TARGET=/opt/poseidon/beaconcrypt-wasm
+RUN for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64"; do \
+      ./scripts/build-native.sh $target || exit 1; \
+    done && \
+    python3 scripts/stage-wasm.py --cache-dir "$POSEIDON_BEACONCRYPT_WASM_TARGET" --version \
+      "$(cd poseidon/agent_code && go list -m -f '{{.Version}}' github.com/0xd6cb6d73/beaconcrypt/go)"
+
 RUN apt-get install g++-x86-64-linux-gnu libc6-dev-amd64-cross -y
 
 CMD make run
