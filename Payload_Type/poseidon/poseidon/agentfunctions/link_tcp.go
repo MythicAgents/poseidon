@@ -88,7 +88,7 @@ func init() {
 					response.Success = false
 					return response
 				}
-				displayString := fmt.Sprintf("%s on port %.0f", address, port)
+				displayString := fmt.Sprintf("-address %s -port %.0f", address, port)
 				response.DisplayParams = &displayString
 
 			} else {
@@ -114,7 +114,21 @@ func init() {
 					response.Error = err.Error()
 					return response
 				}
-				port, err := strconv.Atoi(connectionInfo.C2ProfileInfo.Parameters["port"].(string))
+				portRaw, ok := connectionInfo.C2ProfileInfo.Parameters["port"]
+				if !ok {
+					logging.LogError(err, "Failed to convert port to integer")
+					response.Success = false
+					response.Error = err.Error()
+					return response
+				}
+				portString, ok := portRaw.(string)
+				if !ok {
+					logging.LogError(err, "Failed to convert port to integer")
+					response.Success = false
+					response.Error = err.Error()
+					return response
+				}
+				port, err := strconv.Atoi(portString)
 				if err != nil {
 					logging.LogError(err, "Failed to convert port to integer")
 					response.Success = false
@@ -123,7 +137,7 @@ func init() {
 				}
 				err = taskData.Args.SetArgValue("port", port)
 				if err != nil {
-					logging.LogError(err, "Failed to get port information")
+					logging.LogError(err, "Failed to set port information")
 					response.Success = false
 					response.Error = err.Error()
 					return response
