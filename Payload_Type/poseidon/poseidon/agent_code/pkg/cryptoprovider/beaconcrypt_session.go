@@ -178,8 +178,10 @@ func (s *beaconcryptSession) Register(send RoundTrip) error {
 	authenticated, err := s.client.ProcessInitialMessage(outer.Data)
 	if err != nil {
 		// Only Mythic can produce a reply that authenticates, so this one was
-		// damaged or forged on the way. The library has consumed its
-		// registration state, so register again with a fresh client.
+		// damaged or forged on the way. Since v0.7.5 a reply rejected before its
+		// signature verifies leaves the client pending, but one rejected after
+		// verification aborts it, and both return the same error. Register again
+		// with a fresh client, which is correct in either case.
 		if startErr := s.start(); startErr != nil {
 			return s.fail(fmt.Errorf("start a new registration: %w", startErr))
 		}
@@ -460,7 +462,7 @@ func (s *beaconcryptSession) Failed() bool {
 
 func (s *beaconcryptSession) receiveError(operation string, err error) error {
 	failure := fmt.Errorf("%s: %w", operation, err)
-	// Both v0.7.4 backends return these exact errors for rejected input,
+	// Both v0.7.6 backends return these exact errors for rejected input,
 	// leaving an established receive ratchet unchanged. Wrapped ErrCrypto
 	// can report a terminal WASM runtime fault, so do not use errors.Is here.
 	if err == beaconcrypt.ErrCrypto || err == beaconcrypt.ErrEmptyData {

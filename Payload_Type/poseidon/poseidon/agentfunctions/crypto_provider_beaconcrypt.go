@@ -150,7 +150,7 @@ func prepareBeaconcryptBuild(ctx context.Context, target BuildTarget, message ag
 	if target.Arch == "arm64" {
 		compiler = "oa64-clang"
 	}
-	// v0.7.4's macOS archives target macOS 10.12 (Intel) and 11.0 (Apple
+	// v0.7.6's macOS archives target macOS 10.12 (Intel) and 11.0 (Apple
 	// Silicon), within osxcross's default, so no deployment minimum is forced.
 	return []string{
 		"CGO_LDFLAGS=" + linkFlags,

@@ -33,7 +33,7 @@ class StageWasmTests(unittest.TestCase):
             "schema_version": 1,
             "wasm_abi_version": stage_wasm.WASM_ABI_VERSION,
             "module": stage_wasm.MODULE,
-            "version": "v0.7.4",
+            "version": "v0.7.6",
             "source_dirty": True,
             "wasm": {"path": stage_wasm.WASM_SOURCE, "sha256": stage_wasm.digest(wasm), "bytes": len(wasm)},
             "files_sha256": {name: stage_wasm.digest(data) for name, data in files.items()},
@@ -44,13 +44,13 @@ class StageWasmTests(unittest.TestCase):
         archive = self.root / "bundle.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             for name, data in files.items():
-                member = tarfile.TarInfo("beaconcrypt-go-v0.7.4/" + name)
+                member = tarfile.TarInfo("beaconcrypt-go-v0.7.6/" + name)
                 member.size = len(data)
                 tar.addfile(member, io.BytesIO(data))
             if special:
                 tar.addfile(special)
         return argparse.Namespace(
-            version="v0.7.4", cache_dir=self.root / "cache", manifest=self.root / "pins.txt",
+            version="v0.7.6", cache_dir=self.root / "cache", manifest=self.root / "pins.txt",
             bundle=archive, sha256=stage_wasm.digest(archive.read_bytes()),
         )
 
@@ -103,9 +103,9 @@ class StageWasmTests(unittest.TestCase):
                     stage_wasm.stage(args)
 
     def test_traversal_and_links_are_rejected(self):
-        for name, kind in [("beaconcrypt-go-v0.7.4/../../escaped", tarfile.REGTYPE),
-                           ("beaconcrypt-go-v0.7.4/link", tarfile.SYMTYPE),
-                           ("beaconcrypt-go-v0.7.4/hardlink", tarfile.LNKTYPE)]:
+        for name, kind in [("beaconcrypt-go-v0.7.6/../../escaped", tarfile.REGTYPE),
+                           ("beaconcrypt-go-v0.7.6/link", tarfile.SYMTYPE),
+                           ("beaconcrypt-go-v0.7.6/hardlink", tarfile.LNKTYPE)]:
             with self.subTest(name=name):
                 member = tarfile.TarInfo(name)
                 member.type, member.linkname = kind, "../../escaped"
@@ -117,7 +117,7 @@ class StageWasmTests(unittest.TestCase):
     def test_pinned_download_and_offline_cache(self):
         args = self.bundle(change=lambda manifest, files: manifest.update(source_dirty=False))
         archive = args.bundle.read_bytes()
-        args.manifest.write_text(f"v0.7.4 fixture.tar.gz {args.sha256}\n")
+        args.manifest.write_text(f"v0.7.6 fixture.tar.gz {args.sha256}\n")
         args.bundle = None
 
         class Download(io.BytesIO):

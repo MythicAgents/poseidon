@@ -91,7 +91,7 @@ waits for its parent's next poll, however long the parent sleeps.
 
 ### Versions
 
-Agents link Beaconcrypt v0.7.4 through the `github.com/0xd6cb6d73/beaconcrypt/go`
+Agents link Beaconcrypt v0.7.6 through the `github.com/0xd6cb6d73/beaconcrypt/go`
 module and require a provider built on Beaconcrypt v0.7. Its version 2
 `provider_config` carries `server_mldsa_public_key`, the server's 1,952-byte
 ML-DSA-65 key, which agents pin beside the Ed25519 identity key to authenticate
@@ -103,7 +103,7 @@ provider are refused at build time instead of failing at registration.
 ### Native backend
 
 The native backend uses SHA256-verified GitHub release libraries. Linux amd64
-and arm64 payload containers include libraries for all four targets. The v0.7.4
+and arm64 payload containers include libraries for all four targets. The v0.7.6
 macOS native archives target macOS 10.12 on Intel and 11.0 on Apple Silicon,
 within osxcross's default deployment target, so Beaconcrypt macOS payloads use
 the same deployment target as other Poseidon macOS builds. Manual native builds need Go,
@@ -135,7 +135,7 @@ module cache under `POSEIDON_BEACONCRYPT_WASM_TARGET` (default
 `.build/beaconcrypt-wasm`). A separate modfile for each build selects that module.
 The agent's Go sources, `go.mod` and `go.sum` stay unchanged. Downloads happen
 only while building; the resulting agent needs no external WASM file or runtime
-download. The published v0.7.4 bundle is pinned in
+download. The published v0.7.6 bundle is pinned in
 `scripts/beaconcrypt-wasm-releases.txt`. The payload container bakes it, with
 all four native archives, into `/opt/poseidon` when the image is built, so
 payload builds need no network access. Outside the container, the builder
@@ -143,7 +143,7 @@ downloads the pinned bundle the first time a WASM build is requested. To
 override it with an explicitly verified local bundle:
 
 ```sh
-export POSEIDON_BEACONCRYPT_WASM_BUNDLE=/absolute/path/beaconcrypt-go-v0.7.4-wasm.tar.gz
+export POSEIDON_BEACONCRYPT_WASM_BUNDLE=/absolute/path/beaconcrypt-go-v0.7.6-wasm.tar.gz
 export POSEIDON_BEACONCRYPT_WASM_SHA256=<independently-verified-archive-sha256>
 ```
 

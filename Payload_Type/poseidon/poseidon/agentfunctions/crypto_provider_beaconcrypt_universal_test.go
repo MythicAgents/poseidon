@@ -84,7 +84,7 @@ func testWasmBundle(t *testing.T, directory string) (string, string) {
 		sum := sha256.Sum256(data)
 		hashes[name] = hex.EncodeToString(sum[:])
 	}
-	manifest := map[string]interface{}{"schema_version": 1, "wasm_abi_version": 3, "module": "github.com/0xd6cb6d73/beaconcrypt/go", "version": "v0.7.4", "source_dirty": true, "files_sha256": hashes, "wasm": map[string]interface{}{"path": "go/internal/wasm/beaconcrypt.wasm", "sha256": hashes["internal/wasm/beaconcrypt.wasm"], "bytes": len(wasm)}}
+	manifest := map[string]interface{}{"schema_version": 1, "wasm_abi_version": 3, "module": "github.com/0xd6cb6d73/beaconcrypt/go", "version": "v0.7.6", "source_dirty": true, "files_sha256": hashes, "wasm": map[string]interface{}{"path": "go/internal/wasm/beaconcrypt.wasm", "sha256": hashes["internal/wasm/beaconcrypt.wasm"], "bytes": len(wasm)}}
 	encoded, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func testWasmBundle(t *testing.T, directory string) (string, string) {
 	gz := gzip.NewWriter(&archive)
 	tarWriter := tar.NewWriter(gz)
 	for name, data := range files {
-		if err := tarWriter.WriteHeader(&tar.Header{Name: "beaconcrypt-go-v0.7.4/" + name, Mode: 0644, Size: int64(len(data))}); err != nil {
+		if err := tarWriter.WriteHeader(&tar.Header{Name: "beaconcrypt-go-v0.7.6/" + name, Mode: 0644, Size: int64(len(data))}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tarWriter.Write(data); err != nil {
@@ -132,11 +132,11 @@ func TestBeaconcryptWasmPreparationPreservesAgentSourceAndNativeFlags(t *testing
 		}
 	}
 	agentDirectory := filepath.Join(work, "poseidon", "agent_code")
-	mod := []byte("module fixture\n\ngo 1.25.0\n\nrequire github.com/0xd6cb6d73/beaconcrypt/go v0.7.4\n")
+	mod := []byte("module fixture\n\ngo 1.25.0\n\nrequire github.com/0xd6cb6d73/beaconcrypt/go v0.7.6\n")
 	for path, data := range map[string][]byte{
 		filepath.Join(work, "scripts", "stage-wasm.py"):   script,
 		filepath.Join(work, "scripts", "build-native.sh"): []byte("touch native-called\nexit 99\n"),
-		filepath.Join(work, "go"):                         []byte("#!/bin/sh\nif [ \"$1\" = list ]; then test \"$GOWORK\" = off && test -z \"$GOFLAGS\" && test \"$2\" = \"-modfile=$POSEIDON_TEST_ORIGINAL_MODFILE\" || exit 98; printf 'v0.7.4\\n'; else exec \"$POSEIDON_TEST_REAL_GO\" \"$@\"; fi\n"),
+		filepath.Join(work, "go"):                         []byte("#!/bin/sh\nif [ \"$1\" = list ]; then test \"$GOWORK\" = off && test -z \"$GOFLAGS\" && test \"$2\" = \"-modfile=$POSEIDON_TEST_ORIGINAL_MODFILE\" || exit 98; printf 'v0.7.6\\n'; else exec \"$POSEIDON_TEST_REAL_GO\" \"$@\"; fi\n"),
 		filepath.Join(agentDirectory, "go.mod"):           mod,
 		filepath.Join(agentDirectory, "go.sum"):           nil,
 	} {
@@ -211,10 +211,10 @@ func TestWasmModfileRebasesReplacements(t *testing.T) {
 
 go 1.25.0
 
-require github.com/0xd6cb6d73/beaconcrypt/go v0.7.4
+require github.com/0xd6cb6d73/beaconcrypt/go v0.7.6
 
 replace github.com/0xd6cb6d73/beaconcrypt/go => ../old-beaconcrypt
-replace github.com/0xd6cb6d73/beaconcrypt/go v0.7.4 => ../versioned-beaconcrypt
+replace github.com/0xd6cb6d73/beaconcrypt/go v0.7.6 => ../versioned-beaconcrypt
 replace example.com/local => ../local
 replace example.com/versioned v1.2.3 => ./versioned
 replace example.com/remote => example.com/fork v1.0.0

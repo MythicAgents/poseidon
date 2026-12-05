@@ -1,2 +1,2 @@
 # VERSION ASSET SHA256
-v0.7.4 beaconcrypt-go-v0.7.4-wasm.tar.gz 957e50aaeed7467fa78236b91806da6f99ce8e37c2cd9ac2187aa1026ee11a8d
+v0.7.6 beaconcrypt-go-v0.7.6-wasm.tar.gz d832b04bbcf803228435540001d1a55a5b57cc853138318985982e5ea81c5288

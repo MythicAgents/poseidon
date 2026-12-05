@@ -317,7 +317,7 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 	}
 	for path, contents := range map[string]string{
 		filepath.Join(moduleDirectory, "go.mod"): "module github.com/0xd6cb6d73/beaconcrypt/go\n\ngo 1.24.0\n",
-		filepath.Join(agentDirectory, "go.mod"):  "module fixture\n\ngo 1.24.0\n\nrequire github.com/0xd6cb6d73/beaconcrypt/go v0.7.4\n",
+		filepath.Join(agentDirectory, "go.mod"):  "module fixture\n\ngo 1.24.0\n\nrequire github.com/0xd6cb6d73/beaconcrypt/go v0.7.6\n",
 		filepath.Join(agentDirectory, "go.sum"):  "",
 	} {
 		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
@@ -325,7 +325,7 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 		}
 	}
 	mockGo := filepath.Join(work, "go")
-	moduleJSON, _ := json.Marshal(map[string]string{"Dir": moduleDirectory, "Version": "v0.7.4"})
+	moduleJSON, _ := json.Marshal(map[string]string{"Dir": moduleDirectory, "Version": "v0.7.6"})
 	// Supply module discovery; the real Go tool resolves each staged replacement.
 	if err := os.WriteFile(mockGo, []byte("#!/bin/sh\nprintf '%s\\n' \"$POSEIDON_TEST_MODULE\"\n"), 0700); err != nil {
 		t.Fatal(err)
@@ -352,12 +352,12 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 				t.Fatal(err)
 			}
 			joined := strings.Join(env, "\n")
-			for _, want := range []string{"CC=" + test.compiler, "CXX=" + test.compiler + "++", "beaconcrypt-go-module/v0.7.4/" + test.arch} {
+			for _, want := range []string{"CC=" + test.compiler, "CXX=" + test.compiler + "++", "beaconcrypt-go-module/v0.7.6/" + test.arch} {
 				if !strings.Contains(joined, want) {
 					t.Fatalf("missing %q from prepared environment %v", want, env)
 				}
 			}
-			// v0.7.4's archives fit osxcross's default deployment target.
+			// v0.7.6's archives fit osxcross's default deployment target.
 			if strings.Contains(joined, "macosx_version_min") || strings.Contains(joined, "CGO_CFLAGS=") || strings.Contains(joined, "OSXCROSS_OSX_VERSION_MIN=") {
 				t.Fatalf("a macOS deployment minimum was forced: %v", env)
 			}
@@ -365,7 +365,7 @@ func TestBeaconcryptDarwinPreparationKeepsModuleAndTargetsIsolated(t *testing.T)
 			command.Dir = agentDirectory
 			command.Env = append(os.Environ(), env...)
 			output, err := command.CombinedOutput()
-			checkout := filepath.Join(work, ".build", "beaconcrypt-go-module", "v0.7.4", test.arch, "checkout")
+			checkout := filepath.Join(work, ".build", "beaconcrypt-go-module", "v0.7.6", test.arch, "checkout")
 			wantModule := filepath.Join(checkout, "go")
 			if err != nil || strings.TrimSpace(string(output)) != wantModule {
 				t.Fatalf("Go did not resolve target module: %s: %v", output, err)
