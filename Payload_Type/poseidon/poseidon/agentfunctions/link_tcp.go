@@ -116,16 +116,16 @@ func init() {
 				}
 				portRaw, ok := connectionInfo.C2ProfileInfo.Parameters["port"]
 				if !ok {
-					logging.LogError(err, "Failed to convert port to integer")
+					logging.LogError(nil, "Failed to convert port to integer")
 					response.Success = false
-					response.Error = err.Error()
+					response.Error = fmt.Sprintf("failed to find port")
 					return response
 				}
 				portString, ok := portRaw.(string)
 				if !ok {
-					logging.LogError(err, "Failed to convert port to integer")
+					logging.LogError(nil, "Failed to convert port to integer")
 					response.Success = false
-					response.Error = err.Error()
+					response.Error = fmt.Sprintf("port was not a string")
 					return response
 				}
 				port, err := strconv.Atoi(portString)
