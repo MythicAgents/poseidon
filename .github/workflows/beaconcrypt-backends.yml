@@ -1,0 +1,73 @@
+name: Test Beaconcrypt build backends
+
+on:
+  push:
+    paths:
+      - '.github/workflows/beaconcrypt-backends.yml'
+      - 'Payload_Type/poseidon/go.mod'
+      - 'Payload_Type/poseidon/go.sum'
+      - 'Payload_Type/poseidon/poseidon/agent_code/**'
+      - 'Payload_Type/poseidon/poseidon/agentfunctions/**'
+      - 'Payload_Type/poseidon/scripts/**'
+      - 'Payload_Type/poseidon/Dockerfile'
+  pull_request:
+    paths:
+      - '.github/workflows/beaconcrypt-backends.yml'
+      - 'Payload_Type/poseidon/go.mod'
+      - 'Payload_Type/poseidon/go.sum'
+      - 'Payload_Type/poseidon/poseidon/agent_code/**'
+      - 'Payload_Type/poseidon/poseidon/agentfunctions/**'
+      - 'Payload_Type/poseidon/scripts/**'
+      - 'Payload_Type/poseidon/Dockerfile'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Payload_Type/poseidon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Payload_Type/poseidon/go.mod
+          cache-dependency-path: Payload_Type/poseidon/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Test controller and build configuration
+        run: go test -count=1 ./...
+      - name: Vet controller
+        run: go vet ./...
+      - name: Test WASM staging with offline fixtures
+        run: python3 scripts/test_stage_wasm.py
+      - name: Test the released Native backend
+        run: |
+          ./scripts/build-native.sh linux amd64
+          export CGO_LDFLAGS="-L$PWD/.build/beaconcrypt-native-target/x86_64-unknown-linux-gnu/release"
+          cd poseidon/agent_code
+          go test -race -count=1 -tags=beaconcrypt ./pkg/cryptoprovider
+          go build -tags=http,beaconcrypt -o ../../.build/poseidon-native-http .
+          go build -tags=tcp,beaconcrypt -o ../../.build/poseidon-native-tcp .
+      - name: Test provider transports and message limits
+        run: |
+          export CGO_LDFLAGS="-L$PWD/.build/beaconcrypt-native-target/x86_64-unknown-linux-gnu/release"
+          cd poseidon/agent_code
+          go test -race -count=1 ./pkg/responses
+          # The profiles package reads its build-time configuration in init.
+          pkg=github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/profiles
+          http_config=$(printf '%s' '{"callback_host":"http://127.0.0.1","callback_port":80,"killdate":"2099-01-01","callback_interval":1,"callback_jitter":0,"post_uri":"data","headers":{},"AESPSK":"","encrypted_exchange_check":false}' | base64 -w0)
+          tcp_config=$(printf '%s' '{"port":55999,"killdate":"2099-01-01","AESPSK":"","encrypted_exchange_check":false,"localhost_only":true}' | base64 -w0)
+          for tags in http http,beaconcrypt; do
+            go test -race -count=1 -tags=$tags -ldflags "-X '$pkg.http_initial_config=$http_config'" ./pkg/profiles
+          done
+          for tags in tcp tcp,beaconcrypt; do
+            go test -race -count=1 -tags=$tags -ldflags "-X '$pkg.tcp_initial_config=$tcp_config'" ./pkg/profiles
+          done
+      - name: Test the released WASM backend
+        env:
+          POSEIDON_TEST_WASM_BUILD: '1'
+        run: go test -v -count=1 -run '^TestBeaconcryptWasmReleaseBuild$' ./poseidon/agentfunctions
