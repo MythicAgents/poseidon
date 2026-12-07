@@ -5,7 +5,7 @@ go 1.25.1
 //replace github.com/MythicMeta/MythicContainer => ../../../../MythicMeta/MythicContainer
 
 require (
-	github.com/MythicMeta/MythicContainer v1.7.0-rc4
+	github.com/MythicMeta/MythicContainer v1.7.0-rc5
 	github.com/google/uuid v1.6.0
 	github.com/mitchellh/mapstructure v1.5.0
 	github.com/pelletier/go-toml v1.9.5
@@ -35,3 +35,5 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 )
+
+replace github.com/MythicMeta/MythicContainer => github.com/0xd6cb6d73/MythicContainer v1.7.0-rc5.0.20261204124904-4cc80093d035

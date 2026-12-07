@@ -32,6 +32,9 @@ The Poseidon documentation source code can be found in the `documenation-payload
 View the rendered documentation by clicking on **Docs -> Agent Documentation** in the upper right-hand corner of the Mythic
 interface. 
 
+Optional crypto providers, including Beaconcrypt, are described in
+`documentation-payload/poseidon/crypto_providers.md`.
+
 ## Building Outside of Mythic
 
 If you want to build outside of Mythic, you can use the `Makefile` included in the project's `agent_code` directory. You will need to modify the variables at the top of the Makefile to match the C2 profile information you want to build into your agent. To get all the pieces you need (like UUID and AES key), you need to build the agent within Mythic (or at least kick off an unsuccessful build), then copy that information. To find the information you need, simply go to the Payloads page and click the blue info icon. You'll see the UUID, encryption key, and any other information you need for building to put into your Makefile.
