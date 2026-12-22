@@ -5,13 +5,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/responses"
 	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils"
 	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils/functions"
-	"log"
-	"net/http"
-	"strconv"
-	"time"
 
 	// Poseidon
 
@@ -39,12 +43,14 @@ var (
 	currentConnectionID = 0
 	// failedConnectionCounts mapping of C2 profile to failed egress connection counts
 	failedConnectionCounts map[string]int
+	failedConnectionLock   sync.Mutex
 	// failedConnectionCountThreshold is how many failed attempts before rotating c2 profiles
 	failedConnectionCountThreshold = 10
 	// egressOrder the priority for starting and running egress profiles
 	egressOrder []string
 	// MythicID is the callback UUID once this payload finishes staging
-	MythicID = ""
+	MythicID     = ""
+	mythicIDLock sync.RWMutex
 
 	// availableC2Profiles map of C2 profile name to instance of that profile
 	availableC2Profiles = make(map[string]structs.Profile)
@@ -85,14 +91,6 @@ func Initialize() {
 	}
 	utils.PrintDebug(fmt.Sprintf("Initial Egress order: %v", egressOrder))
 }
-func sliceContainsString(sl []string, s string) bool {
-	for _, x := range sl {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
 
 // Start kicks off one egress and the p2p profiles
 func Start() {
@@ -106,7 +104,7 @@ func Start() {
 	}
 	// append to the end any installed c2 that wasn't listed in the egress order
 	for c2, _ := range availableC2Profiles {
-		if !sliceContainsString(installedC2, c2) {
+		if !slices.Contains(installedC2, c2) {
 			installedC2 = append(installedC2, c2)
 		}
 	}
@@ -149,11 +147,19 @@ func Start() {
 
 // IncrementFailedConnection increments the failed connection counts for a specific c2 profile, potentially rotating to the next profile
 func IncrementFailedConnection(c2Name string) {
+	failedConnectionLock.Lock()
+	defer failedConnectionLock.Unlock()
 	failedConnectionCounts[c2Name] += 1
 	if failedConnectionCounts[c2Name] > failedConnectionCountThreshold {
-		go StartNextEgress(c2Name)
 		failedConnectionCounts[c2Name] = 0
+		go StartNextEgress(c2Name)
 	}
+}
+
+func resetFailedConnectionCount(c2Name string) {
+	failedConnectionLock.Lock()
+	defer failedConnectionLock.Unlock()
+	failedConnectionCounts[c2Name] = 0
 }
 
 // StartNextEgress automatically called when failed connection count >= threshold
@@ -165,7 +171,7 @@ func StartNextEgress(failedConnectionC2Profile string) {
 			for c2, _ := range availableC2Profiles {
 				if !availableC2Profiles[c2].IsP2P() && c2 == key {
 					utils.PrintDebug(fmt.Sprintf("stopping: %s\n", c2))
-					failedConnectionCounts[c2] = 0
+					resetFailedConnectionCount(c2)
 					availableC2Profiles[c2].Stop()
 					break
 				}
@@ -192,7 +198,7 @@ func StartNextEgress(failedConnectionC2Profile string) {
 					if !availableC2Profiles[c2].IsP2P() && c2 == key {
 						utils.PrintDebug(fmt.Sprintf("starting: %s\n", c2))
 						startedC2 = c2
-						failedConnectionCounts[c2] = 0
+						resetFailedConnectionCount(c2)
 						go availableC2Profiles[c2].Start()
 						break
 					}
@@ -225,12 +231,12 @@ func StartNextEgress(failedConnectionC2Profile string) {
 
 // GetAllC2Info collects metadata about all compiled in c2 profiles
 func GetAllC2Info() string {
-	output := ""
+	var output strings.Builder
 	for c2, _ := range availableC2Profiles {
-		output += availableC2Profiles[c2].ProfileName() + ":\n"
-		output += availableC2Profiles[c2].GetConfig() + "\n"
+		output.WriteString(availableC2Profiles[c2].ProfileName() + ":\n")
+		output.WriteString(availableC2Profiles[c2].GetConfig() + "\n")
 	}
-	return output
+	return output.String()
 }
 
 // SetAllEncryptionKeys makes sure all compiled c2 profiles are updated with callback encryption information
@@ -257,7 +263,7 @@ func StopC2Profile(profileName string) {
 	for c2, _ := range availableC2Profiles {
 		if c2 == profileName {
 			utils.PrintDebug(fmt.Sprintf("stopping: %s\n", c2))
-			failedConnectionCounts[c2] = 0
+			resetFailedConnectionCount(c2)
 			availableC2Profiles[c2].Stop()
 			break
 		}
@@ -267,20 +273,20 @@ func StopC2Profile(profileName string) {
 
 // UpdateAllSleepInterval updates sleep interval for all compiled c2 profiles
 func UpdateAllSleepInterval(newInterval int) string {
-	output := ""
+	var output strings.Builder
 	for c2, _ := range availableC2Profiles {
-		output += fmt.Sprintf("[%s] - %s", c2, availableC2Profiles[c2].SetSleepInterval(newInterval))
+		output.WriteString(fmt.Sprintf("[%s] - %s", c2, availableC2Profiles[c2].SetSleepInterval(newInterval)))
 	}
-	return output
+	return output.String()
 }
 
 // UpdateAllSleepJitter updates sleep jitter for all compiled c2 profiles
 func UpdateAllSleepJitter(newJitter int) string {
-	output := ""
+	var output strings.Builder
 	for c2, _ := range availableC2Profiles {
-		output += fmt.Sprintf("[%s] - %s", c2, availableC2Profiles[c2].SetSleepJitter(newJitter))
+		output.WriteString(fmt.Sprintf("[%s] - %s", c2, availableC2Profiles[c2].SetSleepJitter(newJitter)))
 	}
-	return output
+	return output.String()
 }
 
 // UpdateAllSleepBackoffDelay updates how many seconds of blank traffic at sleep 0 before updating sleep time
@@ -360,10 +366,14 @@ func GetSleepTime() int {
 
 // GetMythicID returns the current Mythic UUID
 func GetMythicID() string {
+	mythicIDLock.RLock()
+	defer mythicIDLock.RUnlock()
 	return MythicID
 }
 
 func SetMythicID(newMythicID string) {
+	mythicIDLock.Lock()
+	defer mythicIDLock.Unlock()
 	utils.PrintDebug(fmt.Sprintf("Updating ID: %s -> %s\n", MythicID, newMythicID))
 	MythicID = newMythicID
 }

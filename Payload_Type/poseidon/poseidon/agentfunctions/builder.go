@@ -3,6 +3,7 @@ package agentfunctions
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 	"golang.org/x/exp/slices"
 )
 
-const version = "2.3.3"
+const version = "2.4.4"
 
 type sleepInfoStruct struct {
 	Interval int       `json:"interval"`
@@ -34,17 +35,16 @@ var badSigs = [][]byte{
 	{'g', 'o', '.', 'b', 'u', 'i', 'l', 'd'},
 }
 var payloadDefinition = agentstructs.PayloadType{
-	Name:                                   "poseidon",
-	SemVer:                                 version,
-	FileExtension:                          "bin",
-	Author:                                 "@xorrior, @djhohnstein, @Ne0nd0g, @its_a_feature_",
-	SupportedOS:                            []string{agentstructs.SUPPORTED_OS_LINUX, agentstructs.SUPPORTED_OS_MACOS},
-	Wrapper:                                false,
-	CanBeWrappedByTheFollowingPayloadTypes: []string{},
-	SupportsDynamicLoading:                 true,
-	Description:                            fmt.Sprintf("A fully featured macOS and Linux Golang agent.\nNeeds Mythic 3.3.0+\nNOTE: P2P not compatible with v2.1 agents!"),
-	SupportedC2Profiles:                    []string{"http", "websocket", "tcp", "dynamichttp", "webshell", "httpx", "dns"},
-	MythicEncryptsData:                     true,
+	Name:                   "poseidon",
+	SemVer:                 version,
+	FileExtension:          "bin",
+	Author:                 "@xorrior, @djhohnstein, @Ne0nd0g, @its_a_feature_",
+	SupportedOS:            []string{agentstructs.SUPPORTED_OS_LINUX, agentstructs.SUPPORTED_OS_MACOS},
+	Wrapper:                false,
+	SupportsDynamicLoading: true,
+	Description:            fmt.Sprintf("A fully featured macOS and Linux Golang agent.\nNeeds Mythic 3.3.0+\nNOTE: P2P not compatible with v2.1 agents!"),
+	SupportedC2Profiles:    []string{"http", "websocket", "tcp", "webshell", "httpx", "dns"},
+	MythicEncryptsData:     true,
 	BuildParameters: []agentstructs.BuildParameter{
 		{
 			Name:          "mode",
@@ -94,7 +94,7 @@ var payloadDefinition = agentstructs.PayloadType{
 			Description:   "Prioritize the order in which egress connections are made (if including multiple egress c2 profiles)",
 			Required:      false,
 			ParameterType: agentstructs.BUILD_PARAMETER_TYPE_ARRAY,
-			DefaultValue:  []string{"http", "websocket", "dynamichttp", "httpx"},
+			DefaultValue:  []string{"http", "websocket", "httpx"},
 			GroupName:     "egress",
 			UiPosition:    6,
 		},
@@ -152,7 +152,7 @@ var payloadDefinition = agentstructs.PayloadType{
 			Description: "Compiling the golang agent",
 		},
 	},
-	CheckIfCallbacksAliveFunction: func(message agentstructs.PTCheckIfCallbacksAliveMessage) agentstructs.PTCheckIfCallbacksAliveMessageResponse {
+	CheckIfCallbacksAliveFunction: func(ctx context.Context, message agentstructs.PTCheckIfCallbacksAliveMessage) agentstructs.PTCheckIfCallbacksAliveMessageResponse {
 		response := agentstructs.PTCheckIfCallbacksAliveMessageResponse{Success: true, Callbacks: make([]agentstructs.PTCallbacksToCheckResponse, 0)}
 		for _, callback := range message.Callbacks {
 			//logging.LogInfo("callback info", "callback", callback)
@@ -196,11 +196,15 @@ var payloadDefinition = agentstructs.PayloadType{
 	},
 }
 
-func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.PayloadBuildResponse {
+func build(ctx context.Context, payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.PayloadBuildResponse {
 	payloadBuildResponse := agentstructs.PayloadBuildResponse{
 		PayloadUUID:        payloadBuildMsg.PayloadUUID,
 		Success:            true,
 		UpdatedCommandList: &payloadBuildMsg.CommandList,
+		BuildMetadata: &agentstructs.PayloadBuildMetadata{
+			Architecture: agentstructs.PAYLOAD_BUILD_ARCHITECTURE_X64,
+			Format:       agentstructs.PAYLOAD_BUILD_FORMAT_MACHO,
+		},
 	}
 	if len(payloadBuildMsg.C2Profiles) == 0 {
 		payloadBuildResponse.Success = false
@@ -313,23 +317,15 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 					payloadBuildResponse.BuildStdErr = "Key error: " + key + "\n" + err.Error()
 					return payloadBuildResponse
 				}
-				configData, err := mythicrpc.SendMythicRPCFileGetContent(mythicrpc.MythicRPCFileGetContentMessage{
-					AgentFileID: agentConfigString,
-				})
-				if err != nil {
+				if agentConfigString == "" {
 					payloadBuildResponse.Success = false
-					payloadBuildResponse.BuildStdErr = "Key error: " + key + "\n" + err.Error()
-					return payloadBuildResponse
-				}
-				if !configData.Success {
-					payloadBuildResponse.Success = false
-					payloadBuildResponse.BuildStdErr = "Key error: " + key + "\n" + configData.Error
+					payloadBuildResponse.BuildStdErr = "Key error: " + key + "\nhttpx agent config is empty"
 					return payloadBuildResponse
 				}
 				tomlConfig := make(map[string]interface{})
-				err = json.Unmarshal(configData.Content, &tomlConfig)
+				err = json.Unmarshal([]byte(agentConfigString), &tomlConfig)
 				if err != nil {
-					err = toml.Unmarshal(configData.Content, &tomlConfig)
+					err = toml.Unmarshal([]byte(agentConfigString), &tomlConfig)
 					if err != nil {
 						payloadBuildResponse.Success = false
 						payloadBuildResponse.BuildStdErr = "Key error: " + key + "\n" + err.Error()
@@ -449,6 +445,7 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 	goarch := "amd64"
 	if architecture == "ARM_x64" {
 		goarch = "arm64"
+		payloadBuildResponse.BuildMetadata.Architecture = agentstructs.PAYLOAD_BUILD_ARCHITECTURE_ARM64
 	}
 	tags := []string{}
 	if static {
@@ -497,6 +494,9 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 	if targetOs == "darwin" {
 		command += fmt.Sprintf("-%s", macOSVersion)
 		payloadName += fmt.Sprintf("-%s", macOSVersion)
+		payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_MACHO
+	} else {
+		payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_ELF
 	}
 	command += fmt.Sprintf("-%s", goarch)
 	payloadName += fmt.Sprintf("-%s", goarch)
@@ -504,12 +504,15 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 		if targetOs == "windows" {
 			command += ".dll"
 			payloadName += ".dll"
+			payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_DLL
 		} else if targetOs == "darwin" {
 			command += ".dylib"
 			payloadName += ".dylib"
+			payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_DYLIB
 		} else {
 			command += ".so"
 			payloadName += ".so"
+			payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_SO
 		}
 	} else if mode == "c-archive" {
 		command += ".a"
@@ -520,21 +523,21 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 		"-buildmode", mode,
 		"-ldflags", fmt.Sprintf("%s", strings.Join(buildLdFlags, " ")),
 		"-o", "/build/"+payloadName)
-	mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+	mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 		PayloadUUID: payloadBuildMsg.PayloadUUID,
 		StepName:    "Configuring",
 		StepSuccess: true,
 		StepStdout:  fmt.Sprintf("Successfully configured\n%s\nEnv: %v\nCmd: %v", command, commandEnv, commandExec),
 	})
 	if garble {
-		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 			PayloadUUID: payloadBuildMsg.PayloadUUID,
 			StepName:    "Garble",
 			StepSuccess: true,
 			StepStdout:  fmt.Sprintf("Successfully added in garble\n"),
 		})
 	} else {
-		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 			PayloadUUID: payloadBuildMsg.PayloadUUID,
 			StepName:    "Garble",
 			StepSkip:    true,
@@ -556,7 +559,7 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 		payloadBuildResponse.BuildMessage = "Compilation failed with errors"
 		payloadBuildResponse.BuildStdErr += stderr.String() + "\n" + err.Error()
 		payloadBuildResponse.BuildStdOut += stdout.String()
-		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 			PayloadUUID: payloadBuildMsg.PayloadUUID,
 			StepName:    "Compiling",
 			StepSuccess: false,
@@ -570,7 +573,7 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 		outputString += "\n" + stderr.String()
 	}
 
-	mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+	mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 		PayloadUUID: payloadBuildMsg.PayloadUUID,
 		StepName:    "Compiling",
 		StepSuccess: true,
@@ -723,7 +726,7 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 }
 
 // dummy example function for executing something on a new poseidon callback
-func onNewCallback(data agentstructs.PTOnNewCallbackAllData) agentstructs.PTOnNewCallbackResponse {
+func onNewCallback(ctx context.Context, data agentstructs.PTOnNewCallbackAllData) agentstructs.PTOnNewCallbackResponse {
 	return agentstructs.PTOnNewCallbackResponse{
 		AgentCallbackID: data.Callback.AgentCallbackID,
 		Success:         true,

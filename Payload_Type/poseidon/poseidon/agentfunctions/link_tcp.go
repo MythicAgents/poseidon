@@ -1,6 +1,7 @@
 package agentfunctions
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -50,7 +51,7 @@ func init() {
 			},
 			{
 				Name:          "connection",
-				CLIName:       "connectionDictionary",
+				CLIName:       "connection",
 				ParameterType: agentstructs.COMMAND_PARAMETER_TYPE_CONNECTION_INFO,
 				ParameterGroupInformation: []agentstructs.ParameterGroupInfo{
 					{
@@ -62,7 +63,7 @@ func init() {
 				Description: "Mythic's detailed connection information",
 			},
 		},
-		TaskFunctionCreateTasking: func(taskData *agentstructs.PTTaskMessageAllData) agentstructs.PTTaskCreateTaskingMessageResponse {
+		TaskFunctionCreateTasking: func(ctx context.Context, taskData *agentstructs.PTTaskMessageAllData) agentstructs.PTTaskCreateTaskingMessageResponse {
 			response := agentstructs.PTTaskCreateTaskingMessageResponse{
 				Success: true,
 				TaskID:  taskData.Task.ID,
@@ -87,7 +88,7 @@ func init() {
 					response.Success = false
 					return response
 				}
-				displayString := fmt.Sprintf("%s on port %.0f", address, port)
+				displayString := fmt.Sprintf("-address %s -port %.0f", address, port)
 				response.DisplayParams = &displayString
 
 			} else {
@@ -98,6 +99,7 @@ func init() {
 					response.Error = err.Error()
 					return response
 				}
+				displayString := fmt.Sprintf("-connection %s", taskData.Task.RevertKeywords(connectionInfo, "connection"))
 				err = taskData.Args.RemoveArg("connection")
 				if err != nil {
 					logging.LogError(err, "Failed to remove connection data")
@@ -112,7 +114,21 @@ func init() {
 					response.Error = err.Error()
 					return response
 				}
-				port, err := strconv.Atoi(connectionInfo.C2ProfileInfo.Parameters["port"].(string))
+				portRaw, ok := connectionInfo.C2ProfileInfo.Parameters["port"]
+				if !ok {
+					logging.LogError(nil, "Failed to convert port to integer")
+					response.Success = false
+					response.Error = fmt.Sprintf("failed to find port")
+					return response
+				}
+				portString, ok := portRaw.(string)
+				if !ok {
+					logging.LogError(nil, "Failed to convert port to integer")
+					response.Success = false
+					response.Error = fmt.Sprintf("port was not a string")
+					return response
+				}
+				port, err := strconv.Atoi(portString)
 				if err != nil {
 					logging.LogError(err, "Failed to convert port to integer")
 					response.Success = false
@@ -121,26 +137,24 @@ func init() {
 				}
 				err = taskData.Args.SetArgValue("port", port)
 				if err != nil {
-					logging.LogError(err, "Failed to get port information")
+					logging.LogError(err, "Failed to set port information")
 					response.Success = false
 					response.Error = err.Error()
 					return response
 				}
-				displayString := fmt.Sprintf("%s on port %d", connectionInfo.Host, port)
 				response.DisplayParams = &displayString
 			}
 
 			return response
 		},
-		TaskFunctionParseArgDictionary: func(args *agentstructs.PTTaskMessageArgsData, input map[string]interface{}) error {
+		TaskFunctionParseArgDictionary: func(ctx context.Context, args *agentstructs.PTTaskMessageArgsData, input map[string]interface{}) error {
 			return args.LoadArgsFromDictionary(input)
 		},
-		TaskFunctionParseArgString: func(args *agentstructs.PTTaskMessageArgsData, input string) error {
+		TaskFunctionParseArgString: func(ctx context.Context, args *agentstructs.PTTaskMessageArgsData, input string) error {
 			if len(input) > 0 {
 				return args.LoadArgsFromJSONString(input)
-			} else {
-				return errors.New("Must supply arguments")
 			}
+			return errors.New("Must supply arguments")
 		},
 	})
 }
