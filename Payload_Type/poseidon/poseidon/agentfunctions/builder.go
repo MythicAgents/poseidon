@@ -22,7 +22,7 @@ import (
 	"golang.org/x/exp/slices"
 )
 
-const version = "2.4.3"
+const version = "2.4.4"
 
 type sleepInfoStruct struct {
 	Interval int       `json:"interval"`

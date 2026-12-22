@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Added
 
 - Added the long-running `edit` command with Mythic GUI editing, UTF-8/2 MB validation, SHA-1 conflict detection, atomic replacement, editor-specific status updates, refresh, Done/close, and durable explicit force overwrite using the staged file ID.
+- updated websocket handling to be a bit more robust
 
 ### Changed
 
