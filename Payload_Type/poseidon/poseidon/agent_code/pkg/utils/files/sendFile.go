@@ -25,12 +25,9 @@ func readUnknownSizeFile(file io.ReadSeeker) ([]byte, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(maxUnknownFileSize)+1))
+	data, err := io.ReadAll(io.LimitReader(file, int64(maxUnknownFileSize)))
 	if err != nil {
 		return nil, err
-	}
-	if len(data) > maxUnknownFileSize {
-		return nil, fmt.Errorf("file exceeds the %d-byte limit for files with an unknown size", maxUnknownFileSize)
 	}
 	return data, nil
 }
