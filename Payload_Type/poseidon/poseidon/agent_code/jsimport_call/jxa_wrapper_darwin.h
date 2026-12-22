@@ -1,3 +1,5 @@
+//go:build darwin && (jsimport_call || debug)
+
 //
 //  main.h
 //  jxatest
@@ -9,6 +11,6 @@
 #ifndef main_h
 #define main_h
 
-extern char* runjsimport(char *s);
+extern const char* runjsimport(char *s);
 
 #endif /* main_h */

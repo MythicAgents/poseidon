@@ -5,22 +5,33 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/link_webshell"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/responses"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils/structs"
-	"github.com/google/uuid"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/responses"
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils"
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils/structs"
+	"github.com/google/uuid"
 )
 
+type Arguments struct {
+	CookieValue string
+	CookieName  string
+	URL         string
+	UserAgent   string
+	QueryParam  string
+	TargetUUID  string
+}
+
 var (
-	internalWebshellConnections     = make(map[string]link_webshell.Arguments)
+	internalWebshellConnections     = make(map[string]Arguments)
 	internalWebshellConnectionMutex sync.RWMutex
+	errWebshellTransport            = errors.New("webshell transport failure")
 )
 
 type webshell struct {
@@ -57,7 +68,9 @@ func (c webshell) ProcessIngressMessageForP2P(delegate *structs.DelegateMessage)
 	internalWebshellConnectionMutex.Unlock()
 	if err != nil {
 		utils.PrintDebug(fmt.Sprintf("Failed to send data to linked p2p connection, %v\n", err))
-		go c.RemoveInternalConnection(delegate.UUID)
+		if errors.Is(err, errWebshellTransport) {
+			requestInternalP2PConnectionRemoval(delegate.UUID, c.ProfileName())
+		}
 	}
 }
 func (c webshell) RemoveInternalConnection(connectionUUID string) bool {
@@ -71,17 +84,16 @@ func (c webshell) RemoveInternalConnection(connectionUUID string) bool {
 		fmt.Printf("connection removed, %s\n", connectionUUID)
 		//printInternalTCPConnectionMap()
 		return true
-	} else {
-		// we don't know about this connection we're asked to close
-		return true
 	}
+	// we don't know about this connection we're asked to close
+	return false
 }
 func (c webshell) AddInternalConnection(connection interface{}) {
 	//fmt.Printf("handleNewInternalTCPConnections message from channel for %v\n", newConnection)
 	connectionUUID := uuid.New().String()
 	internalWebshellConnectionMutex.Lock()
 	defer internalWebshellConnectionMutex.Unlock()
-	newConnection := connection.(link_webshell.Arguments)
+	newConnection := connection.(Arguments)
 	utils.PrintDebug(fmt.Sprintf("AddNewInternalConnectionChannel with UUID ( %s ) for %v\n", connectionUUID, newConnection.URL))
 	internalWebshellConnections[newConnection.TargetUUID] = newConnection
 }
@@ -109,7 +121,7 @@ type webshellResponse struct {
 }
 
 // SendWebshellData sends TCP P2P data in the proper format for poseidon_tcp connections
-func SendWebshellData(sendData []byte, conn link_webshell.Arguments, connectionUUID string) error {
+func SendWebshellData(sendData []byte, conn Arguments, connectionUUID string) error {
 
 	utils.PrintDebug(fmt.Sprintf("using connection information: %v\n", conn))
 	utils.PrintDebug(fmt.Sprintf("Sending message to webshell: %s\n", string(sendData)))
@@ -152,12 +164,12 @@ func SendWebshellData(sendData []byte, conn link_webshell.Arguments, connectionU
 	resp, err := client.Do(req)
 	if err != nil {
 		utils.PrintDebug(fmt.Sprintf("error client.Do in p2p: %v\n", err))
-		return err
+		return fmt.Errorf("%w: %v", errWebshellTransport, err)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		utils.PrintDebug(fmt.Sprintf("error ioutil.ReadAll in p2p: %v\n", err))
-		return err
+		return fmt.Errorf("%w: %v", errWebshellTransport, err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != 200 {

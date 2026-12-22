@@ -12,7 +12,6 @@ import (
 	"net"
 	"os"
 	"slices"
-	"sort"
 
 	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/profiles/dnsgrpc"
 	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/responses"
@@ -41,24 +40,25 @@ type DNSInitialConfig struct {
 	DNSServer              string   `json:"dns_server"`
 	FailoverThreshold      int      `json:"failover_threshold"`
 	RecordType             string   `json:"record_type"`
-	MaxQueryLength         int      `json:"max_query_length"`
+	MaxQueryLength         uint32   `json:"max_query_length"`
 	Killdate               string   `json:"killdate"`
 	Interval               uint     `json:"callback_interval"`
 	Jitter                 uint     `json:"callback_jitter"`
 	EncryptedExchangeCheck bool     `json:"encrypted_exchange_check"`
 	AESPSK                 string   `json:"AESPSK"`
+	MaxSubdomainLength     uint32   `json:"max_subdomain_length"`
 }
 
 type C2DNS struct {
 	Domains               []string `json:"Domains"`
 	DNSServer             string   `json:"DNSServer"`
 	FailoverThreshold     int      `json:"failover_threshold"`
-	DomainLengths         map[string]int
+	DomainLengths         map[string]uint32
 	DomainErrors          map[string]int
 	DomainRotation        string `json:"DomainRotation"`
 	CurrentDomain         int
 	RecordType            string `json:"RecordType"`
-	MaxQueryLength        int    `json:"max_query_length"`
+	MaxQueryLength        uint32 `json:"max_query_length"`
 	Interval              int    `json:"Interval"`
 	Jitter                int    `json:"Jitter"`
 	ExchangingKeys        bool
@@ -69,20 +69,21 @@ type C2DNS struct {
 	ShouldStop            bool
 	stoppedChannel        chan bool
 	interruptSleepChannel chan bool
-	localInterfaces       []net.Interface
-	currentLocalInterface int
 	udpChunkSize          uint16
+	maxSubdomainLength    uint32
+	tcpConn               *dns.Conn
+	tcpConnDomain         string
 }
 
 // DnsMessageStream tracks the progress of a message in chunk transfer
 type DnsMessageStream struct {
-	Size          uint32
-	TotalReceived uint32
-	Messages      map[uint32]*dnsgrpc.DnsPacket
-	StartBytes    []uint32
+	TotalChunks    uint32
+	ChunksReceived map[uint32]bool
+	Messages       map[uint32]*dnsgrpc.DnsPacket
 }
 
-var dnsClient = new(dns.Client)
+var dnsUDPClient = new(dns.Client)
+var dnsTCPClient = new(dns.Client)
 
 // New creates a new HTTP C2 profile from the package's global variables and returns it
 func init() {
@@ -104,7 +105,7 @@ func init() {
 	}
 	profile := C2DNS{
 		Domains:               initialConfig.Domains,
-		DomainLengths:         make(map[string]int),
+		DomainLengths:         make(map[string]uint32),
 		DomainErrors:          make(map[string]int),
 		DNSServer:             initialConfig.DNSServer,
 		DomainRotation:        initialConfig.DomainRotation,
@@ -118,7 +119,9 @@ func init() {
 		stoppedChannel:        make(chan bool, 1),
 		interruptSleepChannel: make(chan bool, 1),
 		AgentSessionID:        rand.Uint32(),
-		udpChunkSize:          1232,
+		udpChunkSize:          512,
+		maxSubdomainLength:    initialConfig.MaxSubdomainLength,
+		tcpConn:               nil,
 	}
 	for _, domain := range initialConfig.Domains {
 		profile.DomainLengths[domain] = profile.getMaxLengthPerMessage(domain)
@@ -129,6 +132,9 @@ func init() {
 	}
 	if profile.MaxQueryLength >= 255 {
 		profile.MaxQueryLength = 254 // can't go past this
+	}
+	if profile.maxSubdomainLength > 63 || profile.maxSubdomainLength <= 0 {
+		profile.maxSubdomainLength = 63 // can't go past this
 	}
 
 	// Convert sleep from string to integer
@@ -144,16 +150,15 @@ func init() {
 	}
 
 	profile.ExchangingKeys = initialConfig.EncryptedExchangeCheck
-	dnsClient.Dialer = &net.Dialer{
+	dnsUDPClient.Dialer = &net.Dialer{
 		Timeout: 5 * time.Second,
 	}
-	profile.localInterfaces, err = net.Interfaces()
-	if err != nil {
-		utils.PrintDebug(fmt.Sprintf("error trying to get local interfaces, exiting: %v\n", err))
-		profile.localInterfaces = []net.Interface{}
+	dnsUDPClient.Net = "udp"
+	dnsTCPClient.Dialer = &net.Dialer{
+		Timeout: 5 * time.Second,
 	}
-	profile.currentLocalInterface = -1
-	profile.adjustLocalAddress()
+	dnsTCPClient.Net = "tcp"
+	dnsTCPClient.UDPSize = 4096
 	RegisterAvailableC2Profile(&profile)
 }
 func (c *C2DNS) Sleep() {
@@ -254,7 +259,7 @@ func (c *C2DNS) UpdateConfig(parameter string, value string) {
 			tempDomains[i] = strings.TrimSpace(tempDomains[i])
 		}
 		c.Domains = tempDomains
-		c.DomainLengths = make(map[string]int)
+		c.DomainLengths = make(map[string]uint32)
 		c.DomainErrors = make(map[string]int)
 		for _, domain := range c.Domains {
 			c.DomainErrors[domain] = 0
@@ -449,7 +454,7 @@ func (c *C2DNS) SendMessage(sendData []byte) []byte {
 	} else {
 		sendData = append([]byte(UUID), sendData...) // Prepend the UUID
 	}
-	sendDataBase64 := base64.StdEncoding.EncodeToString(sendData)
+	//sendDataBase64 := base64.StdEncoding.EncodeToString(sendData)
 	// bail out of trying to send data after 5 failed attempts
 	for i := 0; i < 5; i++ {
 
@@ -464,7 +469,7 @@ func (c *C2DNS) SendMessage(sendData []byte) []byte {
 			os.Exit(1)
 		}
 		// send message
-		messageID := c.streamDNSPacketToServer(sendDataBase64)
+		messageID := c.streamDNSPacketToServer(sendData)
 		// get message
 		if messageID == 0 {
 			utils.PrintDebug(fmt.Sprintf("error sending message"))
@@ -472,23 +477,9 @@ func (c *C2DNS) SendMessage(sendData []byte) []byte {
 			c.Sleep()
 			continue
 		}
-		response := c.getDNSMessageFromServer(messageID)
-		if response == nil {
-			utils.PrintDebug(fmt.Sprintf("Got nil response"))
-			IncrementFailedConnection(c.ProfileName())
-			c.Sleep()
-			continue
-		}
-		//utils.PrintDebug(fmt.Sprintf("raw response: %s\n", string(response)))
-		raw, err := base64.StdEncoding.DecodeString(string(response))
-		if err != nil {
-			utils.PrintDebug(fmt.Sprintf("error base64.StdEncoding: %v\n", err))
-			IncrementFailedConnection(c.ProfileName())
-			c.Sleep()
-			continue
-		}
+		raw := c.getDNSMessageFromServer(messageID)
 		if len(raw) < 36 {
-			utils.PrintDebug(fmt.Sprintf("error len(raw) < 36: %v\n", err))
+			utils.PrintDebug(fmt.Sprintf("error len(raw) < 36: %v\n", len(raw)))
 			IncrementFailedConnection(c.ProfileName())
 			c.Sleep()
 			continue
@@ -498,7 +489,7 @@ func (c *C2DNS) SendMessage(sendData []byte) []byte {
 			enc_raw := c.decryptMessage(raw[36:])
 			if len(enc_raw) == 0 {
 				// failed somehow in decryption
-				utils.PrintDebug(fmt.Sprintf("error decrypt length wrong: %v\n", err))
+				utils.PrintDebug(fmt.Sprintf("error decrypt length wrong: %v\n", len(enc_raw)))
 				IncrementFailedConnection(c.ProfileName())
 				c.Sleep()
 				continue
@@ -533,7 +524,7 @@ func (c *C2DNS) getRequestType() uint16 {
 		return dns.TypeAAAA
 	}
 }
-func (c *C2DNS) getMaxLengthPerMessage(domain string) int {
+func (c *C2DNS) getMaxLengthPerMessage(domain string) uint32 {
 	if _, ok := c.DomainLengths[domain]; ok {
 		return c.DomainLengths[domain]
 	}
@@ -544,9 +535,9 @@ func (c *C2DNS) getMaxLengthPerMessage(domain string) int {
 		Action:         0,
 		AgentSessionID: math.MaxUint32,
 		MessageID:      math.MaxUint32,
-		Size:           math.MaxUint32,
-		Begin:          math.MaxUint32,
-		Data:           "",
+		TotalChunks:    math.MaxUint32,
+		CurrentChunk:   math.MaxUint32,
+		Data:           nil,
 	}
 	jsonD, _ := proto.Marshal(d)
 	//jsonD, _ := json.Marshal(d)
@@ -554,16 +545,16 @@ func (c *C2DNS) getMaxLengthPerMessage(domain string) int {
 	//utils.PrintDebug(fmt.Sprintf("fixedLength of Packet: %d, total fixed lengths: %d", len(jsonD), fixedLengths))
 	// how much data can we add to those 45 bytes after 60% expansion due to base32
 	// still need to be <= 255 and need to account for one extra "." every 63 bytes
-	for i := 1; i < c.MaxQueryLength; i++ {
-		expandedData := int(float32(fixedLengths+i) * 1.6)
+	for i := 1; uint32(i) < c.MaxQueryLength; i++ {
+		expandedData := uint32(float32(fixedLengths+i) * 1.6)
 		//utils.PrintDebug(fmt.Sprintf("dataSize (%d) base32 is (%d)", i, expandedData))
 		//base32Example := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(make([]byte, fixedLengths+i))
 		//utils.PrintDebug(fmt.Sprintf("dataSize (%d) actual base32 is (%d)", i, len(base32Example)))
-		expandedData += expandedData / 63
+		expandedData += expandedData / c.maxSubdomainLength
 		//utils.PrintDebug(fmt.Sprintf("dataSize (%d) needs %d . values. Total: %d", i, expandedData/63, expandedData))
 
 		if expandedData > c.MaxQueryLength {
-			c.DomainLengths[domain] = i - 1
+			c.DomainLengths[domain] = uint32(i - 1)
 			utils.PrintDebug(fmt.Sprintf("max message length determined for %s to be %d\n", domain, i-1))
 			//os.Exit(1)
 			return c.DomainLengths[domain]
@@ -590,105 +581,67 @@ func (c *C2DNS) getDomain() string {
 }
 func (c *C2DNS) increaseErrorCount(domain string) {
 	c.DomainErrors[domain] += 1
-	c.adjustLocalAddress()
 }
-func (c *C2DNS) adjustLocalAddress() {
-	if len(c.localInterfaces) == 0 {
-		dnsClient.Dialer.LocalAddr = nil
-		return
-	}
-	dnsClient.Dialer.LocalAddr = nil
-	return
-	for _ = range c.localInterfaces {
-		c.currentLocalInterface = (c.currentLocalInterface + 1) % len(c.localInterfaces)
-		iface := c.localInterfaces[c.currentLocalInterface]
-		addrs, err := iface.Addrs()
-		if err != nil {
-			utils.PrintDebug(fmt.Sprintf("error getting local addresses: %v\n", err))
-			//dnsClient.Dialer.LocalAddr = nil
-			//return
-			continue
-		}
-		var localAddr *net.UDPAddr
-		for _, addr := range addrs {
-			if ipNet, ok := addr.(*net.IPNet); ok {
-				if ipNet.IP.To4() != nil {
-					localAddr = &net.UDPAddr{IP: ipNet.IP}
-					utils.PrintDebug(fmt.Sprintf("using local addr: %v\n", localAddr))
-					dnsClient.Dialer.LocalAddr = localAddr
-					return
-				}
-			}
-		}
-	}
-	utils.PrintDebug(fmt.Sprintf("no valid ips found at all, using nil local addr\n"))
-	dnsClient.Dialer.LocalAddr = nil
-	return
-}
-func (c *C2DNS) streamDNSPacketToServer(msg string) uint32 {
+func (c *C2DNS) streamDNSPacketToServer(msg []byte) uint32 {
 	sendingStream := &DnsMessageStream{
-		Size:       uint32(len(msg)),
-		Messages:   make(map[uint32]*dnsgrpc.DnsPacket),
-		StartBytes: make([]uint32, 0),
-	}
-	ackStream := &DnsMessageStream{
-		Size:       uint32(len(msg)),
-		StartBytes: make([]uint32, 0),
+		TotalChunks:    0,
+		Messages:       make(map[uint32]*dnsgrpc.DnsPacket),
+		ChunksReceived: make(map[uint32]bool),
 	}
 	messageID := rand.Uint32()
 	//utils.PrintDebug(fmt.Sprintf("original message: %s\n", msg))
 	for {
 		domain := c.getDomain()
+		utils.PrintDebug(fmt.Sprintf("trying domain: %s\n", domain))
 		dataLengthPerMessage := c.getMaxLengthPerMessage(domain)
-		chunks := len(msg) / dataLengthPerMessage
-		if chunks*dataLengthPerMessage < len(msg) {
+		chunks := uint32(len(msg)) / dataLengthPerMessage
+		if chunks*dataLengthPerMessage < uint32(len(msg)) {
 			chunks += 1 // might need to add 1 if there's a portion left over
 		}
-		sendingStream.TotalReceived = uint32(chunks)
+		sendingStream.TotalChunks = chunks
 
-		utils.PrintDebug(fmt.Sprintf("sending message: Size (%d), Chunks (%d), dataLengthPerMessage: (%d), domain: (%s)\n",
-			sendingStream.Size, chunks, dataLengthPerMessage, domain))
-		for i := 0; i < len(msg); i += dataLengthPerMessage {
-			sendingStream.Messages[uint32(i)] = &dnsgrpc.DnsPacket{
+		//utils.PrintDebug(fmt.Sprintf("sending message: Size (%d), Chunks (%d), dataLengthPerMessage: (%d), domain: (%s)\n",
+		//	sendingStream.Size, chunks, dataLengthPerMessage, domain))
+		for i := uint32(0); i < sendingStream.TotalChunks; i++ {
+			sendingStream.Messages[i] = &dnsgrpc.DnsPacket{
 				Action:         dnsgrpc.Actions_AgentToServer,
 				AgentSessionID: c.AgentSessionID,
 				MessageID:      messageID,
-				Size:           uint32(len(msg)),
-				Begin:          uint32(i),
+				TotalChunks:    sendingStream.TotalChunks,
+				CurrentChunk:   i,
 			}
-			if i+dataLengthPerMessage > len(msg) {
-				sendingStream.Messages[uint32(i)].Data = msg[i:]
+			if i*dataLengthPerMessage+dataLengthPerMessage > uint32(len(msg)) {
+				sendingStream.Messages[i].Data = msg[i*dataLengthPerMessage:]
 			} else {
-				sendingStream.Messages[uint32(i)].Data = msg[i : i+dataLengthPerMessage]
+				sendingStream.Messages[i].Data = msg[i*dataLengthPerMessage : i*dataLengthPerMessage+dataLengthPerMessage]
 			}
-			sendingStream.StartBytes = append(sendingStream.StartBytes, uint32(i))
-			//utils.PrintDebug(fmt.Sprintf("Begin (%d) Data: %s\n", i, sendingStream.Messages[uint32(i)].Data))
+			//utils.PrintDebug(fmt.Sprintf("Begin (%d) Data: %v\n", i, sendingStream.Messages[i].Data))
 		}
 		chunkErrors := 0
-		for i := 0; i < chunks && chunkErrors < 10; i++ {
+		for i := uint32(0); i < chunks && chunkErrors < 10; i++ {
 			m := new(dns.Msg)
 			//m.RecursionAvailable = true
 			m.RecursionDesired = true
-			jsonData, err := proto.Marshal(sendingStream.Messages[sendingStream.StartBytes[i]])
+			jsonData, err := proto.Marshal(sendingStream.Messages[i])
 			if err != nil {
 				utils.PrintDebug(fmt.Sprintf("marshal error: %v\n", err))
 				return 0
 			}
-			base32Data := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(jsonData)
+			base32Data := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(jsonData))
 			finalData := ""
-			for j := 0; j < len(base32Data); j += 63 {
-				if j+63 >= len(base32Data) {
+			for j := uint32(0); j < uint32(len(base32Data)); j += c.maxSubdomainLength {
+				if j+c.maxSubdomainLength >= uint32(len(base32Data)) {
 					finalData += base32Data[j:] + "."
 				} else {
-					finalData += base32Data[j:j+63] + "."
+					finalData += base32Data[j:j+c.maxSubdomainLength] + "."
 				}
 			}
 			m = m.SetQuestion(dns.Fqdn(finalData+domain), c.getRequestType())
-			m = m.SetEdns0(c.udpChunkSize, true)
+			m = m.SetEdns0(c.udpChunkSize, false)
 			//utils.PrintDebug(fmt.Sprintf("sending to Mythic: chunk: %d, domain: %s\n", sendingStream.StartBytes[i], dns.Fqdn(finalData+domain)))
 			//utils.PrintDebug(fmt.Sprintf("sending to Mythic: Total domain length: %d\n", len(finalData+domain)))
 			//utils.PrintDebug(fmt.Sprintf("%v\n", m))
-			response, _, err := dnsClient.Exchange(m, c.DNSServer)
+			response, _, err := dnsUDPClient.Exchange(m, c.DNSServer)
 			if errors.Is(err, dns.ErrBuf) {
 				c.udpChunkSize = c.udpChunkSize + 1024
 			}
@@ -712,115 +665,54 @@ func (c *C2DNS) streamDNSPacketToServer(msg string) uint32 {
 				utils.PrintDebug(fmt.Sprintf("Failed to get successful response: %d, %s, %v", len(response.Answer), dns.Fqdn(finalData+domain), response))
 				continue
 			}
-			if len(response.Answer) != 4 {
+			if len(response.Answer) != 1 {
 				i-- // deprecate the count and try again
 				time.Sleep(1 * time.Second)
 				chunkErrors += 1
-				utils.PrintDebug(fmt.Sprintf("failed to get at least 4 response pieces: %d, %s, %v", len(response.Answer), dns.Fqdn(finalData+domain), response))
+				utils.PrintDebug(fmt.Sprintf("failed to get an answer response piece: %d, %s, %v", len(response.Answer), dns.Fqdn(finalData+domain), response))
 				continue
 			}
-			ackValues := make([]dns.RR, len(response.Answer))
-			var ackAgentSessionID net.IP
-			var ackMessageID net.IP
-			var ackStartByte net.IP
 			var ackAction net.IP
-			badAnswers := false
-			for answerIndex := range response.Answer {
-				if response.Answer[answerIndex].Header().Ttl > uint32(len(ackValues)) {
-					chunkErrors += 1
-					utils.PrintDebug(fmt.Sprintf("Got 4 pieces, but TTL values are wrong: %d, %s, %v", len(response.Answer), dns.Fqdn(finalData+domain), response))
-					badAnswers = true
-					break
-				}
-				if ackValues[response.Answer[answerIndex].Header().Ttl] != nil {
-					utils.PrintDebug(fmt.Sprintf("Duplicate TTL detected %d", response.Answer[answerIndex].Header().Ttl))
-					badAnswers = true
-					break
-				}
-				ackValues[response.Answer[answerIndex].Header().Ttl] = response.Answer[answerIndex]
-			}
-			for index, _ := range ackValues {
-				if ackValues[index] == nil {
-					utils.PrintDebug(fmt.Sprintf("One of the values is nil, ackValues[%d]", index))
-					badAnswers = true
-				}
-			}
-			if badAnswers {
-				i-- // deprecate the count and try again
-				time.Sleep(1 * time.Second)
-				continue
-			}
+			var ackMessageString string
 			if c.getRequestType() == dns.TypeA {
-				ackAgentSessionID = ackValues[0].(*dns.A).A
-				ackMessageID = ackValues[1].(*dns.A).A
-				ackStartByte = ackValues[2].(*dns.A).A
-				ackAction = ackValues[3].(*dns.A).A
+				ackAction = response.Answer[0].(*dns.A).A
+				ackMessageString = response.Answer[0].(*dns.A).Hdr.Name
 			} else if c.getRequestType() == dns.TypeAAAA {
-				ackAgentSessionID = ackValues[0].(*dns.AAAA).AAAA
-				ackMessageID = ackValues[1].(*dns.AAAA).AAAA
-				ackStartByte = ackValues[2].(*dns.AAAA).AAAA
-				ackAction = ackValues[3].(*dns.AAAA).AAAA
+				ackAction = response.Answer[0].(*dns.AAAA).AAAA
+				ackMessageString = response.Answer[0].(*dns.AAAA).Hdr.Name
 			} else if c.getRequestType() == dns.TypeTXT {
-				ackAgentSessionID = make([]byte, net.IPv4len)
-				sessionID, err := strconv.Atoi(ackValues[0].(*dns.TXT).Txt[0])
-				if err != nil {
-					i--
-					utils.PrintDebug(fmt.Sprintf("failed to convert sessionID to int: %v\n", err))
-					continue
-				}
-				binary.LittleEndian.PutUint32(ackAgentSessionID, uint32(sessionID))
-
-				ackMessageID = make([]byte, net.IPv4len)
-				msgMessageID, _ := strconv.Atoi(ackValues[1].(*dns.TXT).Txt[0])
-				if err != nil {
-					i--
-					utils.PrintDebug(fmt.Sprintf("failed to convert msgMessageID to int: %v\n", err))
-					continue
-				}
-				binary.LittleEndian.PutUint32(ackMessageID, uint32(msgMessageID))
-
-				ackStartByte = make([]byte, net.IPv4len)
-				msgStartByte, _ := strconv.Atoi(ackValues[2].(*dns.TXT).Txt[0])
-				if err != nil {
-					i--
-					utils.PrintDebug(fmt.Sprintf("failed to convert msgStartByte to int: %v\n", err))
-					continue
-				}
-				binary.LittleEndian.PutUint32(ackStartByte, uint32(msgStartByte))
-
 				ackAction = make([]byte, net.IPv4len)
-				msgAction, _ := strconv.Atoi(ackValues[3].(*dns.TXT).Txt[0])
+				msgAction, _ := strconv.Atoi(response.Answer[0].(*dns.TXT).Txt[0])
 				if err != nil {
 					i--
 					utils.PrintDebug(fmt.Sprintf("failed to convert msgAction to int: %v\n", err))
 					continue
 				}
 				binary.LittleEndian.PutUint32(ackAction, uint32(msgAction))
+				ackMessageString = response.Answer[0].(*dns.TXT).Hdr.Name
 			} else {
-				// uh oh
-			}
-			if binary.LittleEndian.Uint32(ackAgentSessionID[:]) != sendingStream.Messages[sendingStream.StartBytes[i]].AgentSessionID {
-				i-- // somehow we got a message back that's not for our session id, try again
+				i--
+				utils.PrintDebug(fmt.Sprintf("unknown request type: %v\n", c.getRequestType()))
 				time.Sleep(100 * time.Millisecond)
 				continue
 			}
-			if binary.LittleEndian.Uint32(ackMessageID[:]) != sendingStream.Messages[sendingStream.StartBytes[i]].MessageID {
-				i-- // somehow we got a message back that's not for our session id, try again
+			if ackMessageString != dns.Fqdn(finalData+domain) {
+				// this is a response to something we didn't send, try again
+				i--
 				time.Sleep(100 * time.Millisecond)
 				continue
-			}
-			if !slices.Contains(ackStream.StartBytes, binary.LittleEndian.Uint32(ackStartByte[:])) {
-				// ack for something we already sent, just ignore it and move on
-				ackStream.StartBytes = append(ackStream.StartBytes, binary.LittleEndian.Uint32(ackStartByte[:]))
 			}
 			if binary.LittleEndian.Uint32(ackAction[:]) == uint32(dnsgrpc.Actions_ReTransmit) {
 				// something happened and the server is asking to retransmit the message
-				utils.PrintDebug(fmt.Sprintf("ReTransmit message: %v\n", sendingStream.Messages[sendingStream.StartBytes[i]].MessageID))
-				ackStream.StartBytes = make([]uint32, 0)
-				i = -1
+				utils.PrintDebug(fmt.Sprintf("ReTransmit message: %v\n", sendingStream.Messages[i].MessageID))
+				sendingStream.ChunksReceived = make(map[uint32]bool)
+				i = 0
+				chunkErrors = 0
 			} else if binary.LittleEndian.Uint32(ackAction[:]) == uint32(dnsgrpc.Actions_ServerToAgent) {
 				i = chunks // just to make sure we get out of this loop
 				//utils.PrintDebug(fmt.Sprintf("Server got all message and has a response for us to fetch"))
+			} else {
+				sendingStream.ChunksReceived[i] = true
 			}
 		}
 		if chunkErrors < 10 {
@@ -829,20 +721,79 @@ func (c *C2DNS) streamDNSPacketToServer(msg string) uint32 {
 		c.increaseErrorCount(domain)
 	}
 }
-func removeTrailingNulls(b []byte) []byte {
+func removeTrailingBytes(b []byte) []byte {
 	// Start from the end of the slice
-	for i := len(b) - 1; i >= 0; i-- {
-		if b[i] != 0 {
-			return b[:i+1]
+	totalToRemove := b[len(b)-1]
+	return b[:len(b)-int(totalToRemove)]
+}
+func getActionAndBytesOrdered(responses *[]dns.RR) (action uint8, bytes []byte, err error) {
+	orderedResponses := make([][]byte, len(*responses))
+	finalBytes := make([]byte, 0)
+	action = uint8(0)
+	for _, rr := range *responses {
+		switch rr.Header().Rrtype {
+		case dns.TypeA:
+			// first byte of the IP is the order
+			data := rr.(*dns.A).A
+			//utils.PrintDebug(fmt.Sprintf("data: %v\n", data))
+			if int(data[0]) < len(orderedResponses) {
+				orderedResponses[data[0]] = data[1:]
+			} else {
+				utils.PrintDebug(fmt.Sprintf("ordering byte, %d, doesn't fit in len(orderedResponses): %d\n", data[0], len(orderedResponses)))
+				return action, nil, errors.New("ordering byte doesn't fit in len")
+			}
+			if data[0] == 0 {
+				action = data[net.IPv4len-1]
+			}
+		case dns.TypeAAAA:
+			// first byte of the IP is the order
+			data := rr.(*dns.AAAA).AAAA
+			//utils.PrintDebug(fmt.Sprintf("data: %v\n", data))
+			if int(data[0]) < len(orderedResponses) {
+				orderedResponses[data[0]] = data[1:]
+			} else {
+				utils.PrintDebug(fmt.Sprintf("ordering byte, %d, doesn't fit in len(orderedResponses): %d\n", data[0], len(orderedResponses)))
+				return action, nil, errors.New("ordering byte doesn't fit in len")
+			}
+			if data[0] == 0 {
+				action = data[net.IPv6len-1]
+			}
+		case dns.TypeTXT:
+			data := rr.(*dns.TXT).Txt
+			//utils.PrintDebug(fmt.Sprintf("data: %v\n", data))
+			if len(data) == 1 && len(data[0]) < 4 {
+				actionInt, err := strconv.Atoi(data[0])
+				if err != nil {
+					utils.PrintDebug(fmt.Sprintf("failed to convert string to int: %v\n", err))
+					return action, nil, err
+				}
+				action = uint8(actionInt)
+				orderedResponses[0] = []byte{action}
+			} else {
+				combinedStrings := strings.Join(data, "")
+				decodedData, err := base64.StdEncoding.DecodeString(combinedStrings)
+				if err != nil {
+					utils.PrintDebug(fmt.Sprintf("failed to decode base64 string: %v\n", err))
+					return action, nil, err
+				}
+				orderedResponses[1] = decodedData
+			}
 		}
 	}
-	// If all elements are zero, return an empty slice
-	return []byte{}
+	for i := 1; i < len(orderedResponses); i++ {
+		if orderedResponses[i] == nil {
+			// something went wrong, we're missing bytes in an ordered piece
+			return action, []byte{}, errors.New("ordering failed, missing responses")
+		}
+		finalBytes = append(finalBytes, orderedResponses[i]...)
+	}
+	return action, finalBytes, nil
 }
 func (c *C2DNS) getDNSMessageFromServer(messageID uint32) []byte {
 	receivingStream := &DnsMessageStream{
-		Messages:   make(map[uint32]*dnsgrpc.DnsPacket),
-		StartBytes: make([]uint32, 0),
+		Messages:       make(map[uint32]*dnsgrpc.DnsPacket),
+		ChunksReceived: make(map[uint32]bool),
+		TotalChunks:    0,
 	}
 
 	lastChunk := uint32(0)
@@ -852,256 +803,170 @@ func (c *C2DNS) getDNSMessageFromServer(messageID uint32) []byte {
 			Action:         dnsgrpc.Actions_ServerToAgent,
 			AgentSessionID: c.AgentSessionID,
 			MessageID:      messageID,
-			Begin:          lastChunk,
+			CurrentChunk:   lastChunk,
 		}
+		var response *dns.Msg
 		for {
 			domain := c.getDomain()
 			utils.PrintDebug(fmt.Sprintf("getting message (%d) from server via domain (%s)", messageID, domain))
 			m := new(dns.Msg)
-			//m.RecursionAvailable = true
 			m.RecursionDesired = true
 			jsonData, err := proto.Marshal(request)
 			if err != nil {
 				utils.PrintDebug(fmt.Sprintf("json marshal error: %v\n", err))
 				return nil
 			}
-			base32Data := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(jsonData)
+			base32Data := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(jsonData))
 			finalData := ""
-			for j := 0; j < len(base32Data); j += 63 {
-				if j+63 >= len(base32Data) {
+			for j := uint32(0); j < uint32(len(base32Data)); j += c.maxSubdomainLength {
+				if j+c.maxSubdomainLength >= uint32(len(base32Data)) {
 					finalData += base32Data[j:] + "."
 				} else {
-					finalData += base32Data[j:j+63] + "."
+					finalData += base32Data[j:j+c.maxSubdomainLength] + "."
 				}
 			}
 			m = m.SetQuestion(dns.Fqdn(finalData+domain), c.getRequestType())
-			m = m.SetEdns0(c.udpChunkSize, true)
-			//utils.PrintDebug(fmt.Sprintf("get message From Mythic: chunk: %d, domain: %s\n", lastChunk, dns.Fqdn(finalData+domain)))
-			//utils.PrintDebug(fmt.Sprintf("Total domain length: %d\n", len(finalData+domain)))
-			//utils.PrintDebug(fmt.Sprintf("%v\n", m))
-			response, _, err := dnsClient.Exchange(m, c.DNSServer)
-			if err != nil && err.Error() == "dns: overflowing header size" {
-				c.udpChunkSize = c.udpChunkSize + 1024
-				if c.udpChunkSize < 1024 {
-					c.udpChunkSize = 4096
+			m = m.SetEdns0(c.udpChunkSize, false)
+			if c.tcpConn != nil && c.tcpConnDomain == domain {
+				utils.PrintDebug(fmt.Sprintf("using existing tcp conn for %s", domain))
+				response, _, err = dnsTCPClient.ExchangeWithConn(m, c.tcpConn)
+				if err != nil {
+					utils.PrintDebug(fmt.Sprintf("failed to exchange via ExchangeWithConn: %v\n", err))
+					c.udpChunkSize = c.udpChunkSize + 1024
+					if c.udpChunkSize < 512 {
+						c.udpChunkSize = math.MaxUint16
+					}
+					utils.PrintDebug(fmt.Sprintf("updating udp chunk size to %d\n", c.udpChunkSize))
+					time.Sleep(1 * time.Second)
+					c.tcpConn.Close()
+					c.tcpConn = nil
+					c.tcpConnDomain = ""
+					//c.increaseErrorCount(domain)
+					continue
 				}
-				utils.PrintDebug(fmt.Sprintf("updating udp chunk size to %d\n", c.udpChunkSize))
-			}
-			if err != nil {
-				utils.PrintDebug(fmt.Sprintf("failed to send message and get response for chunk in getDNSMessageFromServer (%d): %v\n", lastChunk, err))
-				time.Sleep(1 * time.Second)
-				c.increaseErrorCount(domain)
-				continue
+			} else {
+				response, _, err = dnsUDPClient.Exchange(m, c.DNSServer)
+				if err != nil && (strings.HasPrefix(err.Error(), "dns: overflow") || strings.HasPrefix(err.Error(), "dns: buffer size too small")) {
+					c.udpChunkSize = c.udpChunkSize + 1024
+					if c.udpChunkSize < 512 {
+						c.udpChunkSize = 4096
+					}
+					utils.PrintDebug(fmt.Sprintf("sizing issue (%s), updating udp chunk size to %d\n", err.Error(), c.udpChunkSize))
+				} else if err != nil {
+					utils.PrintDebug(fmt.Sprintf("failed to send message and get response for chunk in getDNSMessageFromServer (%d): %v\n", lastChunk, err))
+					time.Sleep(1 * time.Second)
+					c.increaseErrorCount(domain)
+					continue
+				}
 			}
 			if response.Truncated {
-				utils.PrintDebug(fmt.Sprintf("Response truncated\n"))
-				c.udpChunkSize = c.udpChunkSize + 1024
-				if c.udpChunkSize < 1024 {
-					c.udpChunkSize = 4096
+				if c.tcpConn != nil {
+					utils.PrintDebug(fmt.Sprintf("closing tcp conn for %s", domain))
+					err = (*c.tcpConn).Close()
+					if err != nil {
+						utils.PrintDebug(fmt.Sprintf("failed to close tcp connection: %v\n", err))
+					}
+					c.tcpConn = nil
+					c.tcpConnDomain = ""
 				}
-				time.Sleep(1 * time.Second)
-				//c.increaseErrorCount(domain)
-				continue
+				utils.PrintDebug(fmt.Sprintf("Response truncated, going to try tcp"))
+				conn, dialErr := dnsTCPClient.Dial(c.DNSServer)
+				if dialErr != nil {
+					utils.PrintDebug(fmt.Sprintf("failed to connect to DNS server via Dial: %v\n", dialErr))
+					c.udpChunkSize = c.udpChunkSize + 1024
+					if c.udpChunkSize < 512 {
+						c.udpChunkSize = math.MaxUint16
+					}
+					utils.PrintDebug(fmt.Sprintf("updating udp chunk size to %d\n", c.udpChunkSize))
+					time.Sleep(1 * time.Second)
+					//c.increaseErrorCount(domain)
+					continue
+				} else {
+					response, _, err = dnsTCPClient.ExchangeWithConn(m, conn)
+					if err != nil {
+						utils.PrintDebug(fmt.Sprintf("failed to exchange via ExchangeWithConn: %v\n", err))
+						c.udpChunkSize = c.udpChunkSize + 1024
+						if c.udpChunkSize < 512 {
+							c.udpChunkSize = math.MaxUint16
+						}
+						utils.PrintDebug(fmt.Sprintf("updating udp chunk size to %d\n", c.udpChunkSize))
+						time.Sleep(1 * time.Second)
+						conn.Close()
+						//c.increaseErrorCount(domain)
+						continue
+					}
+					//conn.Close()
+					c.tcpConn = conn
+					c.tcpConnDomain = domain
+					utils.PrintDebug(fmt.Sprintf("got response via tcp: %v\n", response))
+				}
 			}
+			utils.PrintDebug(fmt.Sprintf("Response: len %d\n", response.Len()))
 			if response.Rcode != dns.RcodeSuccess {
 				time.Sleep(1 * time.Second)
+				utils.PrintDebug(fmt.Sprintf("Bad response code getting message from server: %d\n", response.Rcode))
 				c.increaseErrorCount(domain)
 				continue
 			}
-			if len(response.Answer) < 4 {
+			if len(response.Answer) < 1 {
 				time.Sleep(1 * time.Second)
 				c.increaseErrorCount(domain)
-				utils.PrintDebug(fmt.Sprintf("failed to get at least 4 response pieces: %d, %s", len(response.Answer), dns.Fqdn(finalData+domain)))
+				utils.PrintDebug(fmt.Sprintf("failed to get at least a response: %d, %s", len(response.Answer), dns.Fqdn(finalData+domain)))
 				continue
 			}
 			//utils.PrintDebug(fmt.Sprintf("response from server: %v\n", response))
-			ackValues := make([]dns.RR, len(response.Answer))
-			badAnswers := false
-			for answerIndex := range response.Answer {
-				if response.Answer[answerIndex].Header().Ttl > uint32(len(ackValues)) {
-					time.Sleep(1 * time.Second)
-					utils.PrintDebug(fmt.Sprintf("Got 4 pieces, but TTL values are wrong: %d, %s, %v", len(response.Answer), dns.Fqdn(finalData+domain), response))
-					badAnswers = true
-					break
-				}
-				if ackValues[response.Answer[answerIndex].Header().Ttl] != nil {
-					//utils.PrintDebug(fmt.Sprintf("Duplicate TTL detected %d, %v", response.Answer[answerIndex].Header().Ttl, response.Answer[answerIndex]))
-					badAnswers = true
-					break
-				}
-				ackValues[response.Answer[answerIndex].Header().Ttl] = response.Answer[answerIndex]
-			}
-			for index, _ := range ackValues {
-				if ackValues[index] == nil {
-					utils.PrintDebug(fmt.Sprintf("One of the values is nil, ackValues[%d]", index))
-					badAnswers = true
-				}
-			}
-			if badAnswers {
+			action, packetBytes, err := getActionAndBytesOrdered(&response.Answer)
+			if err != nil {
+				time.Sleep(1 * time.Second)
+				c.increaseErrorCount(domain)
+				utils.PrintDebug(fmt.Sprintf("failed to get proper response: %v, %v", err, response.Answer))
 				continue
 			}
-			packetBytes := make([]byte, 0)
-			var ackAgentSessionID net.IP
-			var ackMessageID net.IP
-			var ackStartByte net.IP
-			var ackAction net.IP
-
-			if c.getRequestType() == dns.TypeA {
-				ackAgentSessionID = ackValues[0].(*dns.A).A
-				ackMessageID = ackValues[1].(*dns.A).A
-				ackStartByte = ackValues[2].(*dns.A).A
-				ackAction = ackValues[3].(*dns.A).A
-				if binary.LittleEndian.Uint32(ackAgentSessionID[:]) != c.AgentSessionID {
-					// somehow we got a message back that's not for our session id, try again
-					time.Sleep(100 * time.Millisecond)
-					continue
-				}
-				if binary.LittleEndian.Uint32(ackMessageID[:]) != messageID {
-					// somehow we got a message back that's not for our session id, try again
-					time.Sleep(100 * time.Millisecond)
-					continue
-				}
-				if binary.LittleEndian.Uint32(ackAction[:]) == uint32(dnsgrpc.Actions_ReTransmit) {
-					// something happened and the server is asking to retransmit the message
-					utils.PrintDebug(fmt.Sprintf("ReTransmit message: %v\n", messageID))
-					receivingStream.StartBytes = make([]uint32, 0)
-				} else if binary.LittleEndian.Uint32(ackAction[:]) == uint32(dnsgrpc.Actions_MessageLost) {
-					utils.PrintDebug(fmt.Sprintf("Message lost on server: %v\n", messageID))
-					return nil
-				} else if slices.Contains(receivingStream.StartBytes, binary.LittleEndian.Uint32(ackStartByte[:])) {
-					// we've already received this one, continue on
-					continue
-				} else {
-					for j := 4; j < len(ackValues); j++ {
-						// now we're actually starting to get data from the response
-						packetBytes = append(packetBytes, ackValues[j].(*dns.A).A[:]...)
-					}
-				}
-			} else if c.getRequestType() == dns.TypeAAAA {
-				ackAgentSessionID = ackValues[0].(*dns.AAAA).AAAA
-				ackMessageID = ackValues[1].(*dns.AAAA).AAAA
-				ackStartByte = ackValues[2].(*dns.AAAA).AAAA
-				ackAction = ackValues[3].(*dns.AAAA).AAAA
-				if binary.LittleEndian.Uint32(ackAgentSessionID[:]) != c.AgentSessionID {
-					// somehow we got a message back that's not for our session id, try again
-					time.Sleep(100 * time.Millisecond)
-					continue
-				}
-				if binary.LittleEndian.Uint32(ackMessageID[:]) != messageID {
-					// somehow we got a message back that's not for our session id, try again
-					time.Sleep(100 * time.Millisecond)
-					continue
-				}
-				if binary.LittleEndian.Uint32(ackAction[:]) == uint32(dnsgrpc.Actions_ReTransmit) {
-					// something happened and the server is asking to retransmit the message
-					utils.PrintDebug(fmt.Sprintf("ReTransmit message: %v\n", messageID))
-					receivingStream.StartBytes = make([]uint32, 0)
-				} else if binary.LittleEndian.Uint32(ackAction[:]) == uint32(dnsgrpc.Actions_MessageLost) {
-					utils.PrintDebug(fmt.Sprintf("Message lost on server: %v\n", messageID))
-					return nil
-				} else if slices.Contains(receivingStream.StartBytes, binary.LittleEndian.Uint32(ackStartByte[:])) {
-					// we've already received this one, continue on
-					continue
-				} else {
-					for j := 4; j < len(ackValues); j++ {
-						// now we're actually starting to get data from the response
-						packetBytes = append(packetBytes, ackValues[j].(*dns.AAAA).AAAA[:]...)
-					}
-				}
-			} else if c.getRequestType() == dns.TypeTXT {
-				ackAgentSessionID = make([]byte, net.IPv4len)
-				sessionID, err := strconv.Atoi(ackValues[0].(*dns.TXT).Txt[0])
-				if err != nil {
-					utils.PrintDebug(fmt.Sprintf("failed to convert sessionID to int: %v\n", err))
-					continue
-				}
-				binary.LittleEndian.PutUint32(ackAgentSessionID, uint32(sessionID))
-
-				ackMessageID = make([]byte, net.IPv4len)
-				msgMessageID, _ := strconv.Atoi(ackValues[1].(*dns.TXT).Txt[0])
-				if err != nil {
-					utils.PrintDebug(fmt.Sprintf("failed to convert msgMessageID to int: %v\n", err))
-					continue
-				}
-				binary.LittleEndian.PutUint32(ackMessageID, uint32(msgMessageID))
-
-				ackStartByte = make([]byte, net.IPv4len)
-				msgStartByte, _ := strconv.Atoi(ackValues[2].(*dns.TXT).Txt[0])
-				if err != nil {
-					utils.PrintDebug(fmt.Sprintf("failed to convert msgStartByte to int: %v\n", err))
-					continue
-				}
-				binary.LittleEndian.PutUint32(ackStartByte, uint32(msgStartByte))
-
-				ackAction = make([]byte, net.IPv4len)
-				msgAction, _ := strconv.Atoi(ackValues[3].(*dns.TXT).Txt[0])
-				if err != nil {
-					utils.PrintDebug(fmt.Sprintf("failed to convert msgAction to int: %v\n", err))
-					continue
-				}
-				binary.LittleEndian.PutUint32(ackAction, uint32(msgAction))
-
-				if binary.LittleEndian.Uint32(ackAgentSessionID[:]) != c.AgentSessionID {
-					// somehow we got a message back that's not for our session id, try again
-					time.Sleep(100 * time.Millisecond)
-					continue
-				}
-				if binary.LittleEndian.Uint32(ackMessageID[:]) != messageID {
-					// somehow we got a message back that's not for our session id, try again
-					time.Sleep(100 * time.Millisecond)
-					continue
-				}
-				if binary.LittleEndian.Uint32(ackAction[:]) == uint32(dnsgrpc.Actions_ReTransmit) {
-					// something happened and the server is asking to retransmit the message
-					utils.PrintDebug(fmt.Sprintf("ReTransmit message: %v\n", messageID))
-					receivingStream.StartBytes = make([]uint32, 0)
-				} else if binary.LittleEndian.Uint32(ackAction[:]) == uint32(dnsgrpc.Actions_MessageLost) {
-					utils.PrintDebug(fmt.Sprintf("Message lost on server: %v\n", messageID))
-					return nil
-				} else if slices.Contains(receivingStream.StartBytes, binary.LittleEndian.Uint32(ackStartByte[:])) {
-					// we've already received this one, continue on
-					continue
-				} else {
-					for j := 4; j < len(ackValues); j++ {
-						// now we're actually starting to get data from the response
-						answer := ackValues[j].(*dns.TXT).Txt
-						msgBytes := ""
-						for _, k := range answer {
-							msgBytes += k
-						}
-						decodedBytes, _ := base64.StdEncoding.DecodeString(msgBytes)
-						packetBytes = append(packetBytes, decodedBytes...)
-					}
-				}
-			} else {
-
+			if action == uint8(dnsgrpc.Actions_ReTransmit) {
+				utils.PrintDebug(fmt.Sprintf("ReTransmit message: %v\n", messageID))
+				receivingStream.TotalChunks = 0
+				receivingStream.ChunksReceived = make(map[uint32]bool)
+				receivingStream.Messages = make(map[uint32]*dnsgrpc.DnsPacket)
+				continue
+			} else if action == uint8(dnsgrpc.Actions_MessageLost) {
+				utils.PrintDebug(fmt.Sprintf("Message lost on server, can't retrieve it: %v\n", messageID))
+				return nil
+			} else if dns.Fqdn(finalData+domain) != response.Answer[0].Header().Name {
+				utils.PrintDebug(fmt.Sprintf("got a message that doesn't match what we sent: %v\n", response))
+				time.Sleep(1 * time.Second)
+				continue
 			}
-
 			receivedPacket := &dnsgrpc.DnsPacket{}
-			err = proto.Unmarshal(removeTrailingNulls(packetBytes), receivedPacket)
+			if c.getRequestType() == dns.TypeTXT {
+				err = proto.Unmarshal(packetBytes, receivedPacket)
+			} else {
+				err = proto.Unmarshal(removeTrailingBytes(packetBytes), receivedPacket)
+			}
 			if err != nil {
-				utils.PrintDebug(fmt.Sprintf("failed to unmarshal received packet: %v\n", err))
+				utils.PrintDebug(fmt.Sprintf("failed to unmarshal received packet: %v\n%v", err, packetBytes))
 				time.Sleep(1 * time.Second)
 				c.increaseErrorCount(domain)
 				continue
 			}
-
-			receivingStream.StartBytes = append(receivingStream.StartBytes, receivedPacket.Begin)
-			receivingStream.Size += uint32(len(receivedPacket.Data))
-			receivingStream.Messages[receivedPacket.Begin] = receivedPacket
-			lastChunk += uint32(len(receivedPacket.Data))
-			if receivingStream.Size == receivedPacket.Size {
-				utils.PrintDebug(fmt.Sprintf("receive message: Size (%d), Chunks (%d)", receivedPacket.Size, len(receivingStream.StartBytes)))
-				totalBuffer := ""
+			if _, ok := receivingStream.ChunksReceived[receivedPacket.CurrentChunk]; ok {
+				// got a chunk we already had, just continue
+				continue
+			}
+			receivingStream.ChunksReceived[receivedPacket.CurrentChunk] = true
+			receivingStream.Messages[receivedPacket.CurrentChunk] = receivedPacket
+			receivingStream.TotalChunks = receivedPacket.TotalChunks
+			lastChunk += 1
+			if lastChunk == receivingStream.TotalChunks {
+				utils.PrintDebug(fmt.Sprintf("received message: Size Chunks (%d)", receivingStream.TotalChunks))
+				totalBuffer := make([]byte, 0)
 				// sort all the start bytes to be in order
-				sort.Slice(receivingStream.StartBytes, func(i, j int) bool { return i < j })
+				//sort.Slice(receivingStream.StartBytes, func(i, j int) bool { return i < j })
 				// iterate over the start bytes and add the corresponding string data together
-				for i := 0; i < len(receivingStream.StartBytes); i++ {
-					totalBuffer += receivingStream.Messages[receivingStream.StartBytes[i]].Data
+				for i := uint32(0); i < receivingStream.TotalChunks; i++ {
+					totalBuffer = append(totalBuffer, receivingStream.Messages[i].Data[:]...)
+					//copy(totalBuffer[receivingStream.Messages[receivingStream.StartBytes[i]].Begin:], receivingStream.Messages[receivingStream.StartBytes[i]].Data)
 				}
-				// we got the whole message
-				//utils.PrintDebug(fmt.Sprintf("got the whole message: %v\n", totalBuffer))
-				return []byte(totalBuffer)
+				return totalBuffer
 			}
 			break
 		}

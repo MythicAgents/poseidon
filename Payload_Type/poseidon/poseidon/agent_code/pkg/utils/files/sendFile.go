@@ -5,18 +5,32 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/profiles"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils/structs"
 	"io"
 	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/profiles"
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils"
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils/structs"
 )
 
+const maxUnknownFileSize = 10 * FILE_CHUNK_SIZE // Bound buffered reads from pseudo-files and device streams
+
 var SendToMythicChannel = make(chan structs.SendFileToMythicStruct, 10)
+
+func readUnknownSizeFile(file io.ReadSeeker) ([]byte, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(maxUnknownFileSize)))
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
 
 // listenForSendFileToMythicMessages reads from SendToMythicChannel to send file transfer messages to Mythic
 func listenForSendFileToMythicMessages() {
@@ -33,13 +47,27 @@ func listenForSendFileToMythicMessages() {
 
 // sendFileToMythic constructs a file transfer message to send to Mythic
 func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
+	fileID := ""
+	finish := func(transferError string) {
+		if sendFileToMythic.ResultChannel != nil {
+			sendFileToMythic.ResultChannel <- structs.FileTransferResult{FileID: fileID, Error: transferError}
+		}
+		if sendFileToMythic.FinishedTransfer != nil {
+			sendFileToMythic.FinishedTransfer <- 1
+		}
+	}
+	reportError := func(response structs.Response) {
+		if sendFileToMythic.ResultChannel == nil {
+			sendFileToMythic.Task.Job.SendResponses <- response
+		}
+		finish(response.UserOutput)
+	}
 	var size int64
 	if sendFileToMythic.Data == nil {
 		if sendFileToMythic.File == nil {
 			errResponse := sendFileToMythic.Task.NewResponse()
 			errResponse.UserOutput = fmt.Sprintf("No data and no file specified when trying to send a file")
-			sendFileToMythic.Task.Job.SendResponses <- errResponse
-			sendFileToMythic.FinishedTransfer <- 1
+			reportError(errResponse)
 			return
 		}
 		fi, err := sendFileToMythic.File.Stat()
@@ -48,11 +76,22 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 			errResponse.Completed = true
 			errResponse.TaskID = sendFileToMythic.Task.TaskID
 			errResponse.UserOutput = fmt.Sprintf("Error getting file size: %s", err.Error())
-			sendFileToMythic.Task.Job.SendResponses <- errResponse
-			sendFileToMythic.FinishedTransfer <- 1
+			reportError(errResponse)
 			return
 		}
 		size = fi.Size()
+		if size == 0 {
+			data, err := readUnknownSizeFile(sendFileToMythic.File)
+			if err != nil {
+				errResponse := sendFileToMythic.Task.NewResponse()
+				errResponse.SetError(fmt.Sprintf("Error reading file with unknown size: %s", err.Error()))
+				sendFileToMythic.Task.Job.SendResponses <- errResponse
+				sendFileToMythic.FinishedTransfer <- 1
+				return
+			}
+			sendFileToMythic.Data = &data
+			size = int64(len(data))
+		}
 	} else {
 		size = int64(len(*sendFileToMythic.Data))
 	}
@@ -67,8 +106,7 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 		if err != nil {
 			errResponse := sendFileToMythic.Task.NewResponse()
 			errResponse.SetError(fmt.Sprintf("Error getting full path to file: %s", err.Error()))
-			sendFileToMythic.Task.Job.SendResponses <- errResponse
-			sendFileToMythic.FinishedTransfer <- 1
+			reportError(errResponse)
 			return
 		}
 		fileDownloadData.FullPath = abspath
@@ -93,16 +131,16 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 		if err != nil {
 			errResponse := sendFileToMythic.Task.NewResponse()
 			errResponse.SetError(fmt.Sprintf("Error unmarshaling task response: %s", err.Error()))
-			sendFileToMythic.Task.Job.SendResponses <- errResponse
-			sendFileToMythic.FinishedTransfer <- 1
+			reportError(errResponse)
 			return
 		}
 
 		//log.Printf("Receive file download registration response %s\n", resp)
 		if _, ok := fileDetails["file_id"]; ok {
+			fileID = fmt.Sprintf("%v", fileDetails["file_id"])
 			updateUserOutput := structs.Response{}
 			updateUserOutput.TaskID = sendFileToMythic.Task.TaskID
-			updateUserOutput.Status = fmt.Sprintf("Downloaded 1/%d Chunks...", totalChunks)
+			updateUserOutput.Status = fmt.Sprintf("Downloading 1/%d Chunks...", totalChunks)
 			updateUserOutput.UserOutput = "{\"file_id\": \"" + fmt.Sprintf("%v", fileDetails["file_id"]) + "\", \"total_chunks\": \"" + strconv.Itoa(int(chunks)) + "\"}\n"
 			sendFileToMythic.Task.Job.SendResponses <- updateUserOutput
 			break
@@ -117,7 +155,7 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 	for i := uint64(0); i < chunks; {
 		if sendFileToMythic.Task.ShouldStop() {
 			// tasked to stop, so bail
-			sendFileToMythic.FinishedTransfer <- 1
+			finish("task stopped during file transfer")
 			return
 		}
 		time.Sleep(time.Duration(profiles.GetSleepTime()) * time.Second)
@@ -129,8 +167,7 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 			if err != io.EOF && err != nil {
 				errResponse := sendFileToMythic.Task.NewResponse()
 				errResponse.SetError(fmt.Sprintf("\nError reading from file: %s\n", err.Error()))
-				sendFileToMythic.Task.Job.SendResponses <- errResponse
-				sendFileToMythic.FinishedTransfer <- 1
+				reportError(errResponse)
 				return
 			}
 		} else {
@@ -140,8 +177,7 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 			if err != io.EOF && err != nil {
 				errResponse := sendFileToMythic.Task.NewResponse()
 				errResponse.SetError(fmt.Sprintf("\nError reading from file: %s\n", err.Error()))
-				sendFileToMythic.Task.Job.SendResponses <- errResponse
-				sendFileToMythic.FinishedTransfer <- 1
+				reportError(errResponse)
 				return
 			}
 		}
@@ -151,7 +187,7 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 		fileDownloadData.FileID = fileDetails["file_id"].(string)
 		fileDownloadData.ChunkData = base64.StdEncoding.EncodeToString(partBuffer)
 		fileDownloadMsg.Download = &fileDownloadData
-		fileDownloadMsg.Status = fmt.Sprintf("Downloaded %d/%d Chunks...", fileDownloadData.ChunkNum, totalChunks)
+		fileDownloadMsg.Status = fmt.Sprintf("Downloading %d/%d Chunks...", fileDownloadData.ChunkNum, totalChunks)
 		sendFileToMythic.Task.Job.SendResponses <- fileDownloadMsg
 
 		// Wait for a response for our file chunk
@@ -164,8 +200,7 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 				errResponse := sendFileToMythic.Task.NewResponse()
 				errResponse.Completed = true
 				errResponse.UserOutput = fmt.Sprintf("Error unmarshaling task response: %s", err.Error())
-				sendFileToMythic.Task.Job.SendResponses <- errResponse
-				sendFileToMythic.FinishedTransfer <- 1
+				reportError(errResponse)
 				return
 			}
 
@@ -176,6 +211,6 @@ func sendFileMessagesToMythic(sendFileToMythic structs.SendFileToMythicStruct) {
 			}
 		}
 	}
-	sendFileToMythic.FinishedTransfer <- 1
+	finish("")
 	return
 }

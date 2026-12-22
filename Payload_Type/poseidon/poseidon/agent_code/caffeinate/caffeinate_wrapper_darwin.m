@@ -1,8 +1,10 @@
+//go:build darwin && (caffeinate || debug)
+
 #import <Foundation/Foundation.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #include "caffeinate_wrapper_darwin.h"
 
-char* caffeinate(int enable) {
+const char* caffeinate(int enable) {
     @try {
             IOPMAssertionLevel newLevel = kIOPMAssertionLevelOn;
             if(enable == 0){

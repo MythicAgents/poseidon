@@ -3,6 +3,7 @@ package agentfunctions
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 	"golang.org/x/exp/slices"
 )
 
-const version = "2.2.22"
+const version = "2.4.4"
 
 type sleepInfoStruct struct {
 	Interval int       `json:"interval"`
@@ -34,17 +35,16 @@ var badSigs = [][]byte{
 	{'g', 'o', '.', 'b', 'u', 'i', 'l', 'd'},
 }
 var payloadDefinition = agentstructs.PayloadType{
-	Name:                                   "poseidon",
-	SemVer:                                 version,
-	FileExtension:                          "bin",
-	Author:                                 "@xorrior, @djhohnstein, @Ne0nd0g, @its_a_feature_",
-	SupportedOS:                            []string{agentstructs.SUPPORTED_OS_LINUX, agentstructs.SUPPORTED_OS_MACOS},
-	Wrapper:                                false,
-	CanBeWrappedByTheFollowingPayloadTypes: []string{},
-	SupportsDynamicLoading:                 false,
-	Description:                            fmt.Sprintf("A fully featured macOS and Linux Golang agent.\nNeeds Mythic 3.3.0+\nNOTE: P2P not compatible with v2.1 agents!"),
-	SupportedC2Profiles:                    []string{"http", "websocket", "tcp", "dynamichttp", "webshell", "httpx", "dns"},
-	MythicEncryptsData:                     true,
+	Name:                   "poseidon",
+	SemVer:                 version,
+	FileExtension:          "bin",
+	Author:                 "@xorrior, @djhohnstein, @Ne0nd0g, @its_a_feature_",
+	SupportedOS:            []string{agentstructs.SUPPORTED_OS_LINUX, agentstructs.SUPPORTED_OS_MACOS},
+	Wrapper:                false,
+	SupportsDynamicLoading: true,
+	Description:            fmt.Sprintf("A fully featured macOS and Linux Golang agent.\nNeeds Mythic 3.3.0+\nNOTE: P2P not compatible with v2.1 agents!"),
+	SupportedC2Profiles:    []string{"http", "websocket", "tcp", "webshell", "httpx", "dns"},
+	MythicEncryptsData:     true,
 	BuildParameters: []agentstructs.BuildParameter{
 		{
 			Name:          "mode",
@@ -94,7 +94,7 @@ var payloadDefinition = agentstructs.PayloadType{
 			Description:   "Prioritize the order in which egress connections are made (if including multiple egress c2 profiles)",
 			Required:      false,
 			ParameterType: agentstructs.BUILD_PARAMETER_TYPE_ARRAY,
-			DefaultValue:  []string{"http", "websocket", "dynamichttp", "httpx"},
+			DefaultValue:  []string{"http", "websocket", "httpx"},
 			GroupName:     "egress",
 			UiPosition:    6,
 		},
@@ -152,7 +152,7 @@ var payloadDefinition = agentstructs.PayloadType{
 			Description: "Compiling the golang agent",
 		},
 	},
-	CheckIfCallbacksAliveFunction: func(message agentstructs.PTCheckIfCallbacksAliveMessage) agentstructs.PTCheckIfCallbacksAliveMessageResponse {
+	CheckIfCallbacksAliveFunction: func(ctx context.Context, message agentstructs.PTCheckIfCallbacksAliveMessage) agentstructs.PTCheckIfCallbacksAliveMessageResponse {
 		response := agentstructs.PTCheckIfCallbacksAliveMessageResponse{Success: true, Callbacks: make([]agentstructs.PTCallbacksToCheckResponse, 0)}
 		for _, callback := range message.Callbacks {
 			//logging.LogInfo("callback info", "callback", callback)
@@ -196,11 +196,15 @@ var payloadDefinition = agentstructs.PayloadType{
 	},
 }
 
-func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.PayloadBuildResponse {
+func build(ctx context.Context, payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.PayloadBuildResponse {
 	payloadBuildResponse := agentstructs.PayloadBuildResponse{
 		PayloadUUID:        payloadBuildMsg.PayloadUUID,
 		Success:            true,
 		UpdatedCommandList: &payloadBuildMsg.CommandList,
+		BuildMetadata: &agentstructs.PayloadBuildMetadata{
+			Architecture: agentstructs.PAYLOAD_BUILD_ARCHITECTURE_X64,
+			Format:       agentstructs.PAYLOAD_BUILD_FORMAT_MACHO,
+		},
 	}
 	if len(payloadBuildMsg.C2Profiles) == 0 {
 		payloadBuildResponse.Success = false
@@ -256,24 +260,34 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 
 	// Build Go link flags that are passed in at compile time through the "-ldflags=" argument
 	// https://golang.org/cmd/link/
+	buildLdFlags := []string{}
+	// leaving in old fmt.Sprintf format now as sanity checking, but will remove at some point since it's unused
 	ldflags := ""
 	if static {
 		ldflags += fmt.Sprintf("-extldflags=-static -s -w -X '%s.UUID=%s'", poseidon_repo_profile, payloadBuildMsg.PayloadUUID)
+		buildLdFlags = append(buildLdFlags, "-extldflags=-static", "-s", "-w", "-X",
+			fmt.Sprintf("'%s.UUID=%s'", poseidon_repo_profile, payloadBuildMsg.PayloadUUID))
 	} else {
 		ldflags += fmt.Sprintf("-s -w -X '%s.UUID=%s'", poseidon_repo_profile, payloadBuildMsg.PayloadUUID)
+		buildLdFlags = append(buildLdFlags, "-s", "-w", "-X",
+			fmt.Sprintf("'%s.UUID=%s'", poseidon_repo_profile, payloadBuildMsg.PayloadUUID))
 	}
 	ldflags += fmt.Sprintf(" -X '%s.debugString=%v'", poseidon_repo_utils, debug)
+	buildLdFlags = append(buildLdFlags, "-X", fmt.Sprintf("'%s.debugString=%v'", poseidon_repo_utils, debug))
 	ldflags += fmt.Sprintf(" -X '%s.egress_failover=%s'", poseidon_repo_profile, egress_failover)
+	buildLdFlags = append(buildLdFlags, "-X", fmt.Sprintf("'%s.egress_failover=%s'", poseidon_repo_profile, egress_failover))
 	ldflags += fmt.Sprintf(" -X '%s.failedConnectionCountThresholdString=%v'", poseidon_repo_profile, failedConnectionCountThresholdString)
-	if egressBytes, err := json.Marshal(egress_order); err != nil {
+	buildLdFlags = append(buildLdFlags, "-X", fmt.Sprintf("'%s.failedConnectionCountThresholdString=%v'", poseidon_repo_profile, failedConnectionCountThresholdString))
+	egressBytes, err := json.Marshal(egress_order)
+	if err != nil {
 		payloadBuildResponse.Success = false
 		payloadBuildResponse.BuildStdErr = err.Error()
 		return payloadBuildResponse
-	} else {
-		stringBytes := base64.StdEncoding.EncodeToString(egressBytes)
-		//stringBytes = strings.ReplaceAll(stringBytes, "\"", "\\\"")
-		ldflags += fmt.Sprintf(" -X '%s.egress_order=%s'", poseidon_repo_profile, stringBytes)
 	}
+	stringBytes := base64.StdEncoding.EncodeToString(egressBytes)
+	//stringBytes = strings.ReplaceAll(stringBytes, "\"", "\\\"")
+	ldflags += fmt.Sprintf(" -X '%s.egress_order=%s'", poseidon_repo_profile, stringBytes)
+	buildLdFlags = append(buildLdFlags, "-X", fmt.Sprintf("'%s.egress_order=%s'", poseidon_repo_profile, stringBytes))
 	// Iterate over the C2 profile parameters and associated variable through Go's "-X" link flag
 	for index, _ := range payloadBuildMsg.C2Profiles {
 		initialConfig := make(map[string]interface{})
@@ -303,23 +317,15 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 					payloadBuildResponse.BuildStdErr = "Key error: " + key + "\n" + err.Error()
 					return payloadBuildResponse
 				}
-				configData, err := mythicrpc.SendMythicRPCFileGetContent(mythicrpc.MythicRPCFileGetContentMessage{
-					AgentFileID: agentConfigString,
-				})
-				if err != nil {
+				if agentConfigString == "" {
 					payloadBuildResponse.Success = false
-					payloadBuildResponse.BuildStdErr = "Key error: " + key + "\n" + err.Error()
-					return payloadBuildResponse
-				}
-				if !configData.Success {
-					payloadBuildResponse.Success = false
-					payloadBuildResponse.BuildStdErr = "Key error: " + key + "\n" + configData.Error
+					payloadBuildResponse.BuildStdErr = "Key error: " + key + "\nhttpx agent config is empty"
 					return payloadBuildResponse
 				}
 				tomlConfig := make(map[string]interface{})
-				err = json.Unmarshal(configData.Content, &tomlConfig)
+				err = json.Unmarshal([]byte(agentConfigString), &tomlConfig)
 				if err != nil {
-					err = toml.Unmarshal(configData.Content, &tomlConfig)
+					err = toml.Unmarshal([]byte(agentConfigString), &tomlConfig)
 					if err != nil {
 						payloadBuildResponse.Success = false
 						payloadBuildResponse.BuildStdErr = "Key error: " + key + "\n" + err.Error()
@@ -327,7 +333,7 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 					}
 				}
 				initialConfig[key] = tomlConfig
-			} else if slices.Contains([]string{"callback_jitter", "callback_interval", "callback_port", "port", "callback_port", "failover_threshold", "max_query_length"}, key) {
+			} else if slices.Contains([]string{"callback_jitter", "callback_interval", "callback_port", "port", "callback_port", "failover_threshold", "max_query_length", "max_subdomain_length"}, key) {
 
 				val, err := payloadBuildMsg.C2Profiles[index].GetNumberArg(key)
 				if err != nil {
@@ -349,7 +355,7 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 				}
 
 				//ldflags += fmt.Sprintf(" -X '%s.%s_%s=%v'", poseidon_repo_profile, payloadBuildMsg.C2Profiles[index].Name, key, val)
-			} else if slices.Contains([]string{"encrypted_exchange_check"}, key) {
+			} else if slices.Contains([]string{"encrypted_exchange_check", "localhost_only"}, key) {
 				val, err := payloadBuildMsg.C2Profiles[index].GetBooleanArg(key)
 				if err != nil {
 					stringVal, err := payloadBuildMsg.C2Profiles[index].GetStringArg(key)
@@ -404,6 +410,8 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 		initialConfigBase64 := base64.StdEncoding.EncodeToString(initialConfigBytes)
 		payloadBuildResponse.BuildStdOut += fmt.Sprintf("%s's config: \n%v\n", payloadBuildMsg.C2Profiles[index].Name, string(initialConfigBytes))
 		ldflags += fmt.Sprintf(" -X '%s.%s_%s=%v'", poseidon_repo_profile, payloadBuildMsg.C2Profiles[index].Name, "initial_config", initialConfigBase64)
+		buildLdFlags = append(buildLdFlags, "-X",
+			fmt.Sprintf("'%s.%s_%s=%v'", poseidon_repo_profile, payloadBuildMsg.C2Profiles[index].Name, "initial_config", initialConfigBase64))
 	}
 
 	proxyBypass, err := payloadBuildMsg.BuildParameters.GetBooleanArg("proxy_bypass")
@@ -431,10 +439,13 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 		return payloadBuildResponse
 	}
 	ldflags += fmt.Sprintf(" -X '%s.proxy_bypass=%v'", poseidon_repo_profile, proxyBypass)
+	buildLdFlags = append(buildLdFlags, "-X", fmt.Sprintf("'%s.proxy_bypass=%v'", poseidon_repo_profile, proxyBypass))
 	ldflags += " -buildid="
+	buildLdFlags = append(buildLdFlags, "-buildid=")
 	goarch := "amd64"
 	if architecture == "ARM_x64" {
 		goarch = "arm64"
+		payloadBuildResponse.BuildMetadata.Architecture = agentstructs.PAYLOAD_BUILD_ARCHITECTURE_ARM64
 	}
 	tags := []string{}
 	if static {
@@ -446,30 +457,46 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 	if mode == "c-shared" {
 		tags = append(tags, "shared")
 	}
+	tags = append(tags, payloadBuildMsg.CommandList...)
 	command := fmt.Sprintf("CGO_ENABLED=1 GOOS=%s GOARCH=%s ", targetOs, goarch)
+	commandEnv := []string{"CGO_ENABLED=1",
+		fmt.Sprintf("GOOS=%s", targetOs),
+		fmt.Sprintf("GOARCH=%s", goarch),
+	}
 	goCmd := fmt.Sprintf("-tags %s -buildmode %s -ldflags \"%s\"", strings.Join(tags, ","), mode, ldflags)
 	if targetOs == "darwin" {
 		command += "CC=o64-clang CXX=o64-clang++ "
+		commandEnv = append(commandEnv, "CC=o64-clang", "CXX=o64-clang++")
 	} else if targetOs == "windows" {
 		command += "CC=x86_64-w64-mingw32-gcc "
+		commandEnv = append(commandEnv, "CC=x86_64-w64-mingw32-gcc")
 	} else {
 		if goarch == "arm64" {
 			command += "CC=aarch64-linux-gnu-gcc "
+			commandEnv = append(commandEnv, "CC=aarch64-linux-gnu-gcc")
 		} else {
 			command += "CC=x86_64-linux-gnu-gcc "
+			commandEnv = append(commandEnv, "CC=x86_64-linux-gnu-gcc")
 		}
 	}
 	command += "GOGARBLE=* "
+	commandEnv = append(commandEnv, "GOGARBLE=*")
+	commandExec := []string{"go", "build"}
 	if garble {
 		command += "garble -tiny -literals -debug -seed random build "
+		commandExec = []string{"garble", "-tiny", "-literals", "-debug", "-seed", "random", "build"}
 	} else {
 		command += "go build "
 	}
 	payloadName := fmt.Sprintf("%s-%s", payloadBuildMsg.PayloadUUID, targetOs)
 	command += fmt.Sprintf("%s -o /build/%s", goCmd, payloadName)
+
 	if targetOs == "darwin" {
 		command += fmt.Sprintf("-%s", macOSVersion)
 		payloadName += fmt.Sprintf("-%s", macOSVersion)
+		payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_MACHO
+	} else {
+		payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_ELF
 	}
 	command += fmt.Sprintf("-%s", goarch)
 	payloadName += fmt.Sprintf("-%s", goarch)
@@ -477,72 +504,82 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 		if targetOs == "windows" {
 			command += ".dll"
 			payloadName += ".dll"
+			payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_DLL
 		} else if targetOs == "darwin" {
 			command += ".dylib"
 			payloadName += ".dylib"
+			payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_DYLIB
 		} else {
 			command += ".so"
 			payloadName += ".so"
+			payloadBuildResponse.BuildMetadata.Format = agentstructs.PAYLOAD_BUILD_FORMAT_SO
 		}
 	} else if mode == "c-archive" {
 		command += ".a"
 		payloadName += ".a"
 	}
-
-	mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+	commandExec = append(commandExec,
+		"-tags", strings.Join(tags, ","),
+		"-buildmode", mode,
+		"-ldflags", fmt.Sprintf("%s", strings.Join(buildLdFlags, " ")),
+		"-o", "/build/"+payloadName)
+	mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 		PayloadUUID: payloadBuildMsg.PayloadUUID,
 		StepName:    "Configuring",
 		StepSuccess: true,
-		StepStdout:  fmt.Sprintf("Successfully configured\n%s", command),
+		StepStdout:  fmt.Sprintf("Successfully configured\n%s\nEnv: %v\nCmd: %v", command, commandEnv, commandExec),
 	})
 	if garble {
-		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 			PayloadUUID: payloadBuildMsg.PayloadUUID,
 			StepName:    "Garble",
 			StepSuccess: true,
 			StepStdout:  fmt.Sprintf("Successfully added in garble\n"),
 		})
 	} else {
-		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 			PayloadUUID: payloadBuildMsg.PayloadUUID,
 			StepName:    "Garble",
 			StepSkip:    true,
 			StepStdout:  fmt.Sprintf("Skipped Garble\n"),
 		})
 	}
-	cmd := exec.Command("/bin/bash")
-	cmd.Stdin = strings.NewReader(command)
+	//cmd := exec.Command("/bin/bash")
+	cmd := exec.Command(commandExec[0], commandExec[1:]...)
+	cmd.Env = append(os.Environ(), commandEnv...)
+	//cmd.Stdin = strings.NewReader(command)
 	cmd.Dir = "./poseidon/agent_code/"
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	if err != nil {
 		payloadBuildResponse.Success = false
 		payloadBuildResponse.BuildMessage = "Compilation failed with errors"
 		payloadBuildResponse.BuildStdErr += stderr.String() + "\n" + err.Error()
 		payloadBuildResponse.BuildStdOut += stdout.String()
-		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
 			PayloadUUID: payloadBuildMsg.PayloadUUID,
 			StepName:    "Compiling",
 			StepSuccess: false,
 			StepStdout:  fmt.Sprintf("failed to compile\n%s\n%s\n%s", stderr.String(), stdout.String(), err.Error()),
 		})
 		return payloadBuildResponse
-	} else {
-		outputString := stdout.String()
-		if !garble {
-			// only adding stderr if garble is false, otherwise it's too much data
-			outputString += "\n" + stderr.String()
-		}
-
-		mythicrpc.SendMythicRPCPayloadUpdateBuildStep(mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
-			PayloadUUID: payloadBuildMsg.PayloadUUID,
-			StepName:    "Compiling",
-			StepSuccess: true,
-			StepStdout:  fmt.Sprintf("Successfully executed\n%s", outputString),
-		})
 	}
+	outputString := stdout.String()
+	if !garble {
+		// only adding stderr if garble is false, otherwise it's too much data
+		outputString += "\n" + stderr.String()
+	}
+
+	mythicrpc.SendMythicRPCPayloadUpdateBuildStep(ctx, mythicrpc.MythicRPCPayloadUpdateBuildStepMessage{
+		PayloadUUID: payloadBuildMsg.PayloadUUID,
+		StepName:    "Compiling",
+		StepSuccess: true,
+		StepStdout:  fmt.Sprintf("Successfully executed\n%s", outputString),
+	})
+
 	if !garble {
 		payloadBuildResponse.BuildStdErr = stderr.String()
 	}
@@ -644,6 +681,7 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 		}
 	} else {
 		if garble {
+			fileName := fmt.Sprintf("/build/%s", payloadName)
 			for i, _ := range badSigs {
 				replacement := make([]byte, len(badSigs[i]))
 				for j, _ := range replacement {
@@ -651,7 +689,32 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 				}
 				payloadBytes = bytes.ReplaceAll(payloadBytes, badSigs[i], replacement)
 			}
-
+			// now need to run /rcodesign to "fix" the broke sigs for macOS
+			if targetOs == "darwin" {
+				err = os.WriteFile(fileName, payloadBytes, 0644)
+				if err != nil {
+					payloadBuildResponse.Success = false
+					payloadBuildResponse.BuildMessage = "Failed to write out modified garble payload!\n" + stderr.String()
+					payloadBuildResponse.BuildStdErr += fmt.Sprintf("\n%v\n", err)
+					return payloadBuildResponse
+				}
+				cmd = exec.Command("/rcodesign", "sign", fileName)
+				cmd.Stderr = &stderr
+				err = cmd.Run()
+				if err != nil {
+					payloadBuildResponse.Success = false
+					payloadBuildResponse.BuildMessage = "Failed to sign payload!\n" + stderr.String()
+					payloadBuildResponse.BuildStdErr += fmt.Sprintf("\n%v\n", err)
+					return payloadBuildResponse
+				}
+				payloadBytes, err = os.ReadFile(fileName)
+				if err != nil {
+					payloadBuildResponse.Success = false
+					payloadBuildResponse.BuildMessage = "Failed to read signed payload!\n" + stderr.String()
+					payloadBuildResponse.BuildStdErr += fmt.Sprintf("\n%v\n", err)
+					return payloadBuildResponse
+				}
+			}
 		}
 		payloadBuildResponse.Payload = &payloadBytes
 		payloadBuildResponse.Success = true
@@ -663,7 +726,7 @@ func build(payloadBuildMsg agentstructs.PayloadBuildMessage) agentstructs.Payloa
 }
 
 // dummy example function for executing something on a new poseidon callback
-func onNewCallback(data agentstructs.PTOnNewCallbackAllData) agentstructs.PTOnNewCallbackResponse {
+func onNewCallback(ctx context.Context, data agentstructs.PTOnNewCallbackAllData) agentstructs.PTOnNewCallbackResponse {
 	return agentstructs.PTOnNewCallbackResponse{
 		AgentCallbackID: data.Callback.AgentCallbackID,
 		Success:         true,

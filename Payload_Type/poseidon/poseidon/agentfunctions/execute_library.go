@@ -1,11 +1,13 @@
 package agentfunctions
 
 import (
+	"context"
 	"fmt"
+	"strings"
+
 	agentstructs "github.com/MythicMeta/MythicContainer/agent_structs"
 	"github.com/MythicMeta/MythicContainer/logging"
 	"github.com/MythicMeta/MythicContainer/mythicrpc"
-	"strings"
 )
 
 func init() {
@@ -83,7 +85,7 @@ func init() {
 						GroupName:           "Existing File",
 					},
 				},
-				TypedArrayParseFunction: func(message agentstructs.PTRPCTypedArrayParseFunctionMessage) [][]string {
+				TypedArrayParseFunction: func(ctx context.Context, message agentstructs.PTRPCTypedArrayParseFunctionMessage) [][]string {
 					responseArray := [][]string{}
 					for _, msg := range message.InputArray {
 						inputPieces := strings.Split(msg, ":")
@@ -104,15 +106,16 @@ func init() {
 			},
 		},
 		CommandAttributes: agentstructs.CommandAttribute{
-			SupportedOS: []string{agentstructs.SUPPORTED_OS_MACOS},
+			SupportedOS:        []string{agentstructs.SUPPORTED_OS_MACOS},
+			CommandIsSuggested: true,
 		},
-		TaskFunctionParseArgString: func(args *agentstructs.PTTaskMessageArgsData, input string) error {
+		TaskFunctionParseArgString: func(ctx context.Context, args *agentstructs.PTTaskMessageArgsData, input string) error {
 			return args.LoadArgsFromJSONString(input)
 		},
-		TaskFunctionParseArgDictionary: func(args *agentstructs.PTTaskMessageArgsData, input map[string]interface{}) error {
+		TaskFunctionParseArgDictionary: func(ctx context.Context, args *agentstructs.PTTaskMessageArgsData, input map[string]interface{}) error {
 			return args.LoadArgsFromDictionary(input)
 		},
-		TaskFunctionCreateTasking: func(taskData *agentstructs.PTTaskMessageAllData) agentstructs.PTTaskCreateTaskingMessageResponse {
+		TaskFunctionCreateTasking: func(ctx context.Context, taskData *agentstructs.PTTaskMessageAllData) agentstructs.PTTaskCreateTaskingMessageResponse {
 			response := agentstructs.PTTaskCreateTaskingMessageResponse{
 				Success: true,
 				TaskID:  taskData.Task.ID,
@@ -129,7 +132,7 @@ func init() {
 					response.Success = false
 					response.Error = err.Error()
 					return response
-				} else if search, err := mythicrpc.SendMythicRPCFileSearch(mythicrpc.MythicRPCFileSearchMessage{
+				} else if search, err := mythicrpc.SendMythicRPCFileSearch(ctx, mythicrpc.MythicRPCFileSearchMessage{
 					AgentFileID: fileID,
 				}); err != nil {
 					response.Success = false
@@ -139,7 +142,7 @@ func init() {
 					response.Success = false
 					response.Error = search.Error
 					return response
-				} else if _, err := mythicrpc.SendMythicRPCFileUpdate(mythicrpc.MythicRPCFileUpdateMessage{
+				} else if _, err := mythicrpc.SendMythicRPCFileUpdate(ctx, mythicrpc.MythicRPCFileUpdateMessage{
 					AgentFileID: fileID,
 					Comment:     "Uploaded to disk for execute_library",
 				}); err != nil {

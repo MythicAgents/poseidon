@@ -1,8 +1,10 @@
+//go:build darwin && (tcc_check || debug)
+
 #include "tcc_check_helper_darwin.h"
 #import <Foundation/Foundation.h>
 #import <ApplicationServices/ApplicationServices.h>
 
-char* checkTCC(char* user){
+const char* checkTCC(char* user){
     bool fullDiskAccess = false;
     bool desktopAccess = false;
     bool documentsAccess = false;

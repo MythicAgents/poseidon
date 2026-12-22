@@ -1,3 +1,5 @@
+//go:build darwin && (jxa || debug)
+
 //
 //  main.h
 //  jxatest
@@ -9,6 +11,6 @@
 #ifndef main_h
 #define main_h
 
-extern char* runjs(char *s);
+extern const char* runjs(char *s);
 
 #endif /* main_h */

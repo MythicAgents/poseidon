@@ -1,8 +1,10 @@
 package agentfunctions
 
 import (
-	agentstructs "github.com/MythicMeta/MythicContainer/agent_structs"
+	"context"
 	"strings"
+
+	agentstructs "github.com/MythicMeta/MythicContainer/agent_structs"
 )
 
 func init() {
@@ -14,6 +16,10 @@ func init() {
 		Author:              "@xorrior, @its_a_feature_",
 		MitreAttackMappings: []string{"T1005"},
 		SupportedUIFeatures: []string{},
+		CommandAttributes: agentstructs.CommandAttribute{
+			SupportedOS:        []string{},
+			CommandIsSuggested: true,
+		},
 		CommandParameters: []agentstructs.CommandParameter{
 			{
 				Name:          "path",
@@ -26,7 +32,7 @@ func init() {
 				},
 			},
 		},
-		TaskFunctionCreateTasking: func(taskData *agentstructs.PTTaskMessageAllData) agentstructs.PTTaskCreateTaskingMessageResponse {
+		TaskFunctionCreateTasking: func(ctx context.Context, taskData *agentstructs.PTTaskMessageAllData) agentstructs.PTTaskCreateTaskingMessageResponse {
 			response := agentstructs.PTTaskCreateTaskingMessageResponse{
 				Success: true,
 				TaskID:  taskData.Task.ID,
@@ -41,7 +47,7 @@ func init() {
 			taskData.Args.SetManualArgs(displayParams)
 			return response
 		},
-		TaskFunctionParseArgDictionary: func(args *agentstructs.PTTaskMessageArgsData, input map[string]interface{}) error {
+		TaskFunctionParseArgDictionary: func(ctx context.Context, args *agentstructs.PTTaskMessageArgsData, input map[string]interface{}) error {
 			err := args.LoadArgsFromDictionary(input)
 			if err != nil {
 				return err
@@ -53,7 +59,7 @@ func init() {
 			args.SetArgValue("path", strings.Trim(path, "\""))
 			return nil
 		},
-		TaskFunctionParseArgString: func(args *agentstructs.PTTaskMessageArgsData, input string) error {
+		TaskFunctionParseArgString: func(ctx context.Context, args *agentstructs.PTTaskMessageArgsData, input string) error {
 			err := args.LoadArgsFromJSONString(input)
 			if err != nil {
 				args.SetArgValue("path", strings.Trim(input, "\""))

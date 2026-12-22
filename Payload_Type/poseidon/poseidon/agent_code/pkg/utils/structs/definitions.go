@@ -2,9 +2,10 @@ package structs
 
 import (
 	"encoding/json"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils/enums/InteractiveTask"
 	"os"
 	"time"
+
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils/enums/InteractiveTask"
 )
 
 // Profile is the primary client interface for Mythic C2 profiles
@@ -191,7 +192,7 @@ func (e MythicMessage) MarshalJSON() ([]byte, error) {
 		alias["socks"] = *e.Socks
 	}
 	if e.Rpfwds != nil && len(*e.Rpfwds) > 0 {
-		alias["rpfwds"] = *e.Rpfwds
+		alias["rpfwd"] = *e.Rpfwds
 	}
 	if e.Edges != nil && len(*e.Edges) > 0 {
 		alias["edges"] = *e.Edges
@@ -441,10 +442,16 @@ type SendFileToMythicStruct struct {
 	File *os.File
 	// channel to indicate once the file transfer has finished so that the task can act accordingly
 	FinishedTransfer chan int
+	// ResultChannel optionally returns the Mythic file ID or a transfer error.
+	ResultChannel chan FileTransferResult
 	// the following are set and used by Poseidon, Task doesn't use
 	// two components used by Poseidon internally to track and handle chunk responses from Mythic for this specific file transfer
 	TrackingUUID         string
 	FileTransferResponse chan json.RawMessage
+}
+type FileTransferResult struct {
+	FileID string
+	Error  string
 }
 type GetFileFromMythicStruct struct {
 	// the following are set by the calling Task
@@ -454,6 +461,8 @@ type GetFileFromMythicStruct struct {
 	SendUserStatusUpdates bool
 	// set by the calling Task to receive data from Mythic one chunk at a time
 	ReceivedChunkChannel chan ([]byte)
+	// ResultChannel optionally reports whether all chunks were received.
+	ResultChannel chan FileTransferResult
 	// the following are set and used by Poseidon, Task doesn't use
 	TrackingUUID         string
 	FileTransferResponse chan (json.RawMessage)
@@ -471,7 +480,6 @@ type ProcessDetails struct {
 	ScriptingProperties   map[string]interface{}
 	Name                  string
 	BundleID              string
-	UpdateDeleted         bool
 	AdditionalInformation map[string]interface{}
 }
 
@@ -488,8 +496,24 @@ func (e ProcessDetails) MarshalJSON() ([]byte, error) {
 		"scripting_properties":   e.ScriptingProperties,
 		"name":                   e.Name,
 		"bundleid":               e.BundleID,
-		"update_deleted":         e.UpdateDeleted,
 		"additional_information": e.AdditionalInformation,
+	}
+	return json.Marshal(alias)
+}
+
+type ProcessDetailsMeta struct {
+	UpdateDeleted bool
+	Host          string
+	OS            string
+	Processes     []ProcessDetails
+}
+
+func (e ProcessDetailsMeta) MarshalJSON() ([]byte, error) {
+	alias := map[string]interface{}{
+		"update_deleted": e.UpdateDeleted,
+		"host":           e.Host,
+		"os":             e.OS,
+		"processes":      e.Processes,
 	}
 	return json.Marshal(alias)
 }
@@ -576,7 +600,7 @@ type Response struct {
 	Status            string
 	FileBrowser       *FileBrowser
 	RemovedFiles      *[]RmFiles
-	Processes         *[]ProcessDetails
+	Processes         *ProcessDetailsMeta
 	TrackingUUID      string
 	Upload            *FileUploadMessage
 	Download          *FileDownloadMessage

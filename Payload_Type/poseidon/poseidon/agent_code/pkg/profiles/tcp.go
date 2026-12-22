@@ -9,12 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/responses"
-	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils"
 	"net"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/responses"
+	"github.com/MythicAgents/poseidon/Payload_Type/poseidon/agent_code/pkg/utils"
 
 	"github.com/google/uuid"
 
@@ -32,6 +33,7 @@ type TCPInitialConfig struct {
 	Killdate               string
 	EncryptedExchangeCheck bool
 	AESPSK                 string
+	LocalhostOnly          bool
 }
 
 func (e *TCPInitialConfig) UnmarshalJSON(data []byte) error {
@@ -52,6 +54,9 @@ func (e *TCPInitialConfig) UnmarshalJSON(data []byte) error {
 	if v, ok := alias["AESPSK"]; ok {
 		e.AESPSK = v.(string)
 	}
+	if v, ok := alias["localhost_only"]; ok {
+		e.LocalhostOnly = v.(bool)
+	}
 
 	return nil
 }
@@ -70,6 +75,7 @@ type C2PoseidonTCP struct {
 	PushChannel          chan structs.MythicMessage
 	stopListeningChannel chan bool
 	chunkSize            uint32
+	LocalhostOnly        bool
 }
 
 func (e C2PoseidonTCP) MarshalJSON() ([]byte, error) {
@@ -78,6 +84,7 @@ func (e C2PoseidonTCP) MarshalJSON() ([]byte, error) {
 		"RsaPrivateKey": e.RsaPrivateKey,
 		"Port":          e.Port,
 		"Killdate":      e.Killdate,
+		"LocalhostOnly": e.LocalhostOnly,
 	}
 	return json.Marshal(alias)
 }
@@ -108,9 +115,10 @@ func init() {
 		Killdate:             killDateTime,
 		ShouldStop:           false,
 		stoppedChannel:       make(chan bool, 1),
-		PushChannel:          make(chan structs.MythicMessage, 100),
+		PushChannel:          make(chan structs.MythicMessage, 1000),
 		stopListeningChannel: make(chan bool, 1),
 		chunkSize:            poseidonChunkSize,
+		LocalhostOnly:        initialConfig.LocalhostOnly,
 	}
 	// these two functions only need to happen once, not each time the profile is started
 	go profile.CreateMessagesForEgressConnections()
@@ -140,7 +148,11 @@ func (c *C2PoseidonTCP) Start() {
 		c.stoppedChannel <- true
 	}()
 	for {
-		listen, err = net.Listen("tcp", fmt.Sprintf("0.0.0.0:%s", c.Port))
+		listenAddress := fmt.Sprintf("0.0.0.0:%s", c.Port)
+		if c.LocalhostOnly {
+			listenAddress = fmt.Sprintf("127.0.0.1:%s", c.Port)
+		}
+		listen, err = net.Listen("tcp", listenAddress)
 
 		if err != nil {
 			utils.PrintDebug(fmt.Sprintf("Failed to bind: %v\n", err))
@@ -233,7 +245,9 @@ func (c *C2PoseidonTCP) handleEgressConnectionIncomingMessage(conn net.Conn) {
 	var enc_raw []byte
 	//fmt.Printf("handleEgressConnectionIncomingMessage started\n")
 	for {
+		//utils.PrintDebug(fmt.Sprintf("waiting to read tcp connection coming from Mythic to agent in profiles/tcp\n"))
 		readBuffer, err := c.ReadAndChunkData(conn)
+		//utils.PrintDebug(fmt.Sprintf("finished read tcp connection coming from Mythic to agent in profiles/tcp\n"))
 		if err != nil {
 			utils.PrintDebug(fmt.Sprintf("failed to read  tcp connection: %v\n", err))
 			c.RemoveEgressTCPConnectionByConnection(conn)
@@ -267,7 +281,7 @@ func (c *C2PoseidonTCP) handleEgressConnectionIncomingMessage(conn net.Conn) {
 			if err != nil {
 				fmt.Printf("Failed to unmarshal message into MythicResponse: %v\n", err)
 			}
-			utils.PrintDebug(fmt.Sprintf("Raw message from mythic: %s\n", string(enc_raw)))
+			//utils.PrintDebug(fmt.Sprintf("Raw message from mythic: %s\n", string(enc_raw)))
 			responses.HandleInboundMythicMessageFromEgressChannel <- taskResp
 		} else {
 			if c.ExchangingKeys {
@@ -374,7 +388,7 @@ func (c *C2PoseidonTCP) ChunkAndWriteData(conn net.Conn, data []byte) error {
 		} else {
 			chunkData = data[currentChunk*c.chunkSize : (currentChunk+1)*c.chunkSize]
 		}
-		utils.PrintDebug(fmt.Sprintf("Sending chunk %d/%d\n", currentChunk, totalChunks))
+		utils.PrintDebug(fmt.Sprintf("Sending chunk %d/%d\n", currentChunk+1, totalChunks))
 		// first write the size of the chunk + size of total chunks + size of current chunk
 		err := binary.Write(conn, binary.BigEndian, uint32(len(chunkData)+8))
 		if err != nil {
@@ -405,6 +419,33 @@ func (c *C2PoseidonTCP) ChunkAndWriteData(conn net.Conn, data []byte) error {
 	}
 	return nil
 }
+func (c *C2PoseidonTCP) readXBytes(conn net.Conn, numOfBytes uint32) ([]byte, error) {
+	var totalBytes []byte
+	readBuffer := make([]byte, numOfBytes)
+	readSoFar, err := conn.Read(readBuffer)
+	if err != nil {
+		utils.PrintDebug(fmt.Sprintf("failed to read bytes from tcp connection: %v\n", err))
+		return nil, err
+	}
+	totalRead := uint32(readSoFar)
+	for totalRead < uint32(len(readBuffer)) {
+		// we didn't read the full size of the message yet, read more
+		nextBuffer := make([]byte, numOfBytes-totalRead)
+		readSoFar, err = conn.Read(nextBuffer)
+		if err != nil {
+			utils.PrintDebug(fmt.Sprintf("failed to read more bytes from tcp connection: %v\n", err))
+			return nil, err
+		}
+		copy(readBuffer[totalRead:], nextBuffer)
+		totalRead = totalRead + uint32(readSoFar)
+	}
+	// finished reading this chunk and all of its data
+	totalBytes = append(totalBytes, readBuffer...)
+	return totalBytes, nil
+}
+func (c *C2PoseidonTCP) bytesToBigEndian(data []byte) uint32 {
+	return binary.BigEndian.Uint32(data)
+}
 func (c *C2PoseidonTCP) ReadAndChunkData(conn net.Conn) ([]byte, error) {
 	var sizeBuffer uint32
 	var totalChunks uint32
@@ -412,47 +453,35 @@ func (c *C2PoseidonTCP) ReadAndChunkData(conn net.Conn) ([]byte, error) {
 
 	var totalBytes []byte
 	for {
-		err := binary.Read(conn, binary.BigEndian, &sizeBuffer)
+		//utils.PrintDebug(fmt.Sprintf("Starting to read from p2p connection\n"))
+		sizeBytes, err := c.readXBytes(conn, 4)
 		if err != nil {
-			utils.PrintDebug(fmt.Sprintf("failed to read size from tcp connection: %v\n", err))
 			return nil, err
 		}
+		//utils.PrintDebug(fmt.Sprintf("got size bytes: %v\n", sizeBytes))
+		sizeBuffer = c.bytesToBigEndian(sizeBytes)
 		if sizeBuffer == 0 {
 			utils.PrintDebug(fmt.Sprintf("got 0 size from remote connection\n"))
-			return nil, errors.New("got 0 size")
+			return nil, nil
 		}
-		err = binary.Read(conn, binary.BigEndian, &totalChunks)
+		totalChunksBytes, err := c.readXBytes(conn, 4)
 		if err != nil {
-			utils.PrintDebug(fmt.Sprintf("failed to read total chunks from tcp connection: %v\n", err))
 			return nil, err
 		}
-		err = binary.Read(conn, binary.BigEndian, &currentChunk)
+		//utils.PrintDebug(fmt.Sprintf("got total chunks bytes: %v\n", totalChunksBytes))
+		totalChunks = c.bytesToBigEndian(totalChunksBytes)
+		currentChunkBytes, err := c.readXBytes(conn, 4)
 		if err != nil {
-			utils.PrintDebug(fmt.Sprintf("failed to read current chunk from tcp connection: %v\n", err))
 			return nil, err
 		}
-		readBuffer := make([]byte, sizeBuffer-8)
-		readSoFar, err := conn.Read(readBuffer)
-		if err != nil {
-			utils.PrintDebug(fmt.Sprintf("failed to read bytes from tcp connection: %v\n", err))
-			return nil, err
-		}
-		totalRead := uint32(readSoFar)
-		for totalRead < uint32(len(readBuffer)) {
-			// we didn't read the full size of the message yet, read more
-			nextBuffer := make([]byte, sizeBuffer-totalRead)
-			readSoFar, err = conn.Read(nextBuffer)
-			if err != nil {
-				utils.PrintDebug(fmt.Sprintf("failed to read more bytes from tcp connection: %v\n", err))
-				return nil, err
-			}
-			copy(readBuffer[totalRead:], nextBuffer)
-			totalRead = totalRead + uint32(readSoFar)
-		}
+		//utils.PrintDebug(fmt.Sprintf("got current chunk bytes: %v\n", currentChunkBytes))
+		currentChunk = c.bytesToBigEndian(currentChunkBytes)
+		utils.PrintDebug(fmt.Sprintf("Starting read for %d/%d chunks, for size %d\n", currentChunk+1, totalChunks, sizeBuffer-8))
+		chunkBytes, err := c.readXBytes(conn, sizeBuffer-8)
 		// finished reading this chunk and all of its data
-		totalBytes = append(totalBytes, readBuffer...)
+		totalBytes = append(totalBytes, chunkBytes...)
 		//copy(totalBytes[len(totalBytes):], readBuffer[:])
-		utils.PrintDebug(fmt.Sprintf("Finished read for %d/%d chunks, for size %d\n", currentChunk, totalChunks, totalRead))
+		utils.PrintDebug(fmt.Sprintf("Finished read for %d/%d chunks, for size %d\n", currentChunk+1, totalChunks, sizeBuffer))
 		if currentChunk+1 == totalChunks {
 			utils.PrintDebug(fmt.Sprintf("Finished read for all chunks, for size %d\n", len(totalBytes)))
 			return totalBytes, nil
@@ -487,32 +516,39 @@ func (c *C2PoseidonTCP) SendMessage(sendData []byte) []byte {
 			i++
 		}
 		for _, connectionUUID := range keys {
+			//utils.PrintDebug(fmt.Sprintf("about to ChunkAndWriteData\n"))
 			err := c.ChunkAndWriteData(c.EgressTCPConnections[connectionUUID], sendData)
 			if err != nil {
 				utils.PrintDebug(fmt.Sprintf("Failed to send with error: %v\n", err))
 				// need to make sure we track that this egress connection is dead and should be removed
 				c.RemoveEgressTCPConnection(connectionUUID)
-				time.Sleep(200 * time.Millisecond)
+				//time.Sleep(200 * time.Millisecond)
 				continue
 			}
 			return nil
 		}
 		// if we get here it means we have no more active egress connections, so we can't send it anywhere useful
 		time.Sleep(200 * time.Millisecond)
+		//utils.PrintDebug(fmt.Sprintf("Couldn't send message\n"))
+		return nil
 	}
 }
 
 func (c *C2PoseidonTCP) CreateMessagesForEgressConnections() {
 	// got a message that needs to go to one of the c.ExternalConnection
 	for {
+		//utils.PrintDebug("waiting to get message for mythic to p2p agent from c.PushChannel")
 		msg := <-c.PushChannel
+		//utils.PrintDebug("got message from c.PushChannel to go to Mythic")
 		raw, err := json.Marshal(msg)
 		if err != nil {
 			utils.PrintDebug(fmt.Sprintf("Failed to marshal message to Mythic: %v\n", err))
 			continue
 		}
 		//fmt.Printf("Sending message outbound to websocket: %v\n", msg)
+		//utils.PrintDebug("writing message to Mythic over TCP")
 		c.SendMessage(raw)
+		//utils.PrintDebug("finished sending message for mythic to p2p agent")
 	}
 }
 func (c *C2PoseidonTCP) RemoveEgressTCPConnection(connectionUUID string) bool {
