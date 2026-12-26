@@ -32,7 +32,7 @@ func init() {
 						UIModalPosition:     1,
 					},
 				},
-				Description: "Specify which shell should be launched when running 'shell'",
+				Description: "Specify which shell should be launched when running 'shell'. Leave it empty for /bin/bash, or /bin/sh if the host has no bash",
 			},
 		},
 		TaskFunctionCreateTasking: func(ctx context.Context, taskData *agentstructs.PTTaskMessageAllData) agentstructs.PTTaskCreateTaskingMessageResponse {
