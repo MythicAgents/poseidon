@@ -6,7 +6,7 @@ hidden = false
 +++
 
 ## Summary
-Run a file on disk without spawning /bin/sh like `shell` does.
+Run a file on disk without spawning a shell like `shell` does.
   
 - Needs Admin: False  
 - Version: 1  

@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 
 - Verified saved files by reading them back and reused the authoritative staged upload in the success response instead of transferring an identical post-save snapshot.
+- `shell` uses `/bin/sh` when the host has no `/bin/bash`, unless `shell_config` picked a shell
+- `shell` reports "No Output From Command" for a silent command, as `run` does
+
+### Fixed
+
+- `shell` and `run` tasks end in an error when the program cannot start or exits with a status other than 0. Mythic showed them as successful, because the error was sent after the completed response
+- `shell` and `run` no longer cut off output at a line longer than 64 KB and leave the program running
+- The description, artifact and documentation of `shell` name the shell it uses
 
 ## [2.3.2] - 2026-05-11
 

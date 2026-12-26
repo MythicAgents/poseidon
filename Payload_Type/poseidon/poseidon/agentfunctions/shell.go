@@ -9,7 +9,7 @@ import (
 
 var shell = agentstructs.Command{
 	Name:                      "shell",
-	Description:               "execute a single shell command via /bin/sh",
+	Description:               "execute a single shell command via /bin/bash, or /bin/sh if the host has no bash. Use shell_config to pick another shell",
 	MitreAttackMappings:       []string{"T1059"},
 	TaskFunctionCreateTasking: shellCreateTasking,
 	Version:                   1,
@@ -30,7 +30,7 @@ func shellCreateTasking(ctx context.Context, taskData *agentstructs.PTTaskMessag
 	}
 	if _, err := mythicrpc.SendMythicRPCArtifactCreate(ctx, mythicrpc.MythicRPCArtifactCreateMessage{
 		BaseArtifactType: "ProcessCreate",
-		ArtifactMessage:  "/bin/sh -c " + taskData.Args.GetCommandLine(),
+		ArtifactMessage:  "/bin/bash or /bin/sh, reading from stdin: " + taskData.Args.GetCommandLine(),
 		TaskID:           taskData.Task.ID,
 	}); err != nil {
 		logging.LogError(err, "Failed to send mythicrpc artifact create")
